@@ -7,7 +7,7 @@
 | Interfaces | [`src/interfaces/IStakingPool.sol`](../src/interfaces/IStakingPool.sol), [`src/interfaces/IStakingPoolRegistry.sol`](../src/interfaces/IStakingPoolRegistry.sol) |
 | Compiler | solc `0.8.39`, `evm_version = "osaka"` (see [Compiler](#16-compiler-and-evm-version)) |
 | Test chain | CointMU PoS devnet, chain `19129`, Fulu/Osaka (Fusaka) from genesis |
-| Decisions for Rizki | [Section 15](#15-open-decisions) (D1 to D14) |
+| Decisions for Rizki | [Section 15](#15-open-decisions) (D1 to D17) |
 
 ## 1. Summary
 
@@ -72,8 +72,8 @@ withdrawal credentials of every validator the pool funds.
 
 | Role | Who (proposal) | Can | Cannot |
 |---|---|---|---|
-| Owner | `TimelockController`, proposer = team multisig | Set parameters and roles, unpause, cancel a commission increase, set the commission recipient, request exits, create pools, upgrade (via the beacon) | Act without the timelock delay |
-| Guardian | Team multisig, no timelock | `pauseDeposits`, `pauseReports`; cancel queued timelock operations (canceller role) | Unpause, move funds, change parameters |
+| Owner | `TimelockController`, proposer = team multisig | Set parameters and roles, unpause, cancel a commission increase, set the commission recipient, request exits, confirm or reject a held report, create and seed pools, upgrade (via the beacon) | Act without the timelock delay |
+| Guardian | Team multisig, no timelock | `pauseDeposits`, `pauseReports`; confirm or reject a held report (5.5, D17); cancel queued timelock operations (canceller role) | Unpause, move funds, change parameters |
 | Operator | One per pool, chosen at creation | Add or remove keys, pre-deposit, stake, request exits and partial withdrawals, propose commission | Move CMU anywhere but the deposit contract; raise commission without the timelock or above the cap |
 | Oracle | Committee contract (devnet: one EOA), D3 | `submitReport` within bounds | Move CMU; skip the bounds |
 | Commission recipient | D9 | Receives commission as shares, withdraws like any user | Anything else |
@@ -89,17 +89,17 @@ sequenceDiagram
     actor U as User
     participant P as StakingPool
     U->>P: deposit() {value: amount}
-    P->>P: require !depositsPaused, amount >= minDeposit
-    P->>P: shares = amount * (totalShares + V) / (totalAssets + 1)
+    P->>P: require !depositsPaused, no held report, amount >= minDeposit
+    P->>P: shares = amount * (totalShares + V) / (totalAssets + 1), rounded down
+    P->>P: require shares > 0
     P->>P: mint shares, bufferedAssets += amount, costBasis[U] += amount
     P-->>U: emit Deposited(U, amount, shares)
 ```
 
 - `deposit() payable returns (uint256 shares)`. Reverts with `DepositTooSmall` below
   `minDeposit` (D1) and with `DepositsPaused` while paused.
-- Shares round **down**, in favour of the pool. `V` is a virtual-share offset (OpenZeppelin
-  ERC-4626 style, for example `10**3`). It keeps the first-depositor inflation attack
-  unprofitable even when `totalShares` is tiny.
+- Shares round **down**, in favour of the pool (4.2). `V` is `virtualShares()`. Inflation and
+  donation defences are in 4.1.
 - The share price only moves when a report is applied. Between reports a deposit always gets
   that price, so `deposit` needs no slippage parameter.
 - CMU sent with a plain transfer is rejected: `receive()` reverts and points the sender to
@@ -110,6 +110,62 @@ sequenceDiagram
 The pool is not ERC-4626: the asset is native CMU and redemption is asynchronous. ERC-7540
 (asynchronous vaults) also assumes an ERC-20 asset. The view names (`convertToAssets`,
 `convertToShares`) follow ERC-4626 so they are familiar.
+
+### 4.1 Inflation and donation attacks
+
+**The attack.** In a share vault, the first depositor mints a tiny number of shares, then
+donates a large amount straight to the vault. The share price jumps, so the next depositor's
+shares round down to almost nothing, and the attacker redeems part of the victim's deposit.
+Example with no defences:
+
+1. The attacker deposits 1 wei and gets 1 share.
+2. The attacker donates 10 CMU.
+3. A victim deposits 15 CMU and gets `floor(15 × 1 / 10) = 1` share.
+4. The attacker owns half of a 25 CMU pool, withdraws 12.5 CMU, and gains 2.5 CMU.
+
+**Why balance-based accounting makes it worse here.** The pool must accept CMU it cannot
+refuse. `receive()` reverting stops none of these:
+
+- beacon withdrawals (EIP-4895);
+- block fee-recipient payouts;
+- `SELFDESTRUCT` balance transfers (EIP-6780 still moves the balance);
+- deposits by anyone with the pool's credentials: a top-up of a pool validator, or a new validator.
+
+If `totalAssets` read `address(this).balance` directly, anyone could move the share price in
+one transaction.
+
+**Defences, layered:**
+
+| # | Defence | Effect |
+|---|---|---|
+| 1 | **No instant recognition.** `totalAssets` never reads `address(this).balance`. Unaccounted CMU enters only through an oracle report (`elReceivedWei`, section 5) | A donation cannot change the price inside the attacker's transaction, or at all before the next report |
+| 2 | **Rise bound.** A report recognises at most `MAX_REWARD_APR_BPS` of growth, prorated by time (5.5). Extra `elReceivedWei` is deferred; extra CL growth holds the report | A donation is spread over many frames as ordinary rewards for every holder, so there is no step to exploit |
+| 3 | **Dead shares.** `createPool` is `payable` and seeds the pool with `seedAssets()` (proposal: 1 CMU) in the same transaction that deploys it. The seed's shares go to an unspendable address (`deadShares()`) | The pool is never empty, so there is no "first depositor". Moving the price needs a donation many times the seed, and the dead shares absorb their part of it |
+| 4 | **Virtual shares.** Share math uses `totalShares + virtualShares()` and `totalAssets + 1`, the OpenZeppelin ERC-4626 offset (proposal: `virtualShares() = 10**3`) | Defence in depth if the seed is ever bypassed, for example by a bug; bounds rounding loss |
+| 5 | **`minDeposit` and `ZeroShares`** (D1, proposal 1 CMU) | No dust deposits, and no deposit can round to 0 shares |
+
+What remains: a donation is a gift to all holders and pays commission like any reward. No one
+can take it back out. Defence 3 changes the registry ABI: `createPool` is `payable`,
+`PoolCreated` carries `seedAssets`, and there are a `seedAssets()` view and an `InvalidSeed`
+error.
+
+### 4.2 Rounding
+
+Every conversion rounds against the caller and in favour of the pool, which means its
+remaining holders:
+
+| Operation | Formula | Rounding |
+|---|---|---|
+| `deposit` → shares | `assets × (S + V) / (A + 1)` | down; `ZeroShares` if 0 |
+| `requestWithdraw` → `maxAssets` | `shares × (A + 1) / (S + V)` | down; `ZeroAmount` if 0 |
+| Finalization → ticket `assets` | `min(maxAssets, shares × (A + 1) / (S + V))` | down |
+| Commission → shares | `commissionAssets × (S + V) / (A + 1 − commissionAssets)` | down (holders over the recipient) |
+| Cost basis on `requestWithdraw` | remove `costBasis × shares / freeShares` | down (display only; moves no CMU) |
+| CL gwei → wei | `× 1e9` | exact |
+
+`S` is `totalShares`, `A` is `totalAssets`, `V` is `virtualShares()`. `convertToShares` and
+`convertToAssets` round down too. A user loses at most one share's worth of wei per operation,
+and the pool can never pay out more than it holds.
 
 ## 5. Accounting: totalAssets and the oracle
 
@@ -161,6 +217,7 @@ Value moves between the terms without changing the total:
 | `confirmedValidatorIds` | Pre-deposited keys whose beacon credentials equal `withdrawalCredentials()` |
 | `invalidValidatorIds` | Pre-deposited keys with foreign credentials or an invalid deposit |
 | `exitedValidatorIds` | Validators whose full balance has been swept to the pool |
+| `droppedExitValidatorIds` | `ExitRequested` validators still active `EXIT_REQUEST_TIMEOUT` after the request: the beacon chain dropped it (7.1) |
 | `finalizeUpToRequestId` | Finalize tickets up to this id, liquidity permitting |
 
 `elReceivedWei` is taken at `refSlot`, not at the time of the report transaction, to avoid double
@@ -177,10 +234,13 @@ sequenceDiagram
     O->>P: submitReport(report)
     P->>P: require !reportsPaused, refSlot > lastRefSlot, refSlot <= current slot
     P->>P: require clProcessedDeposits in [previous, totalDeposited], elReceived <= unaccounted
-    P->>P: pre = totalAssets()
-    P->>P: apply clBalance, processedDeposits, accountedBalance += elReceived
-    P->>P: post = totalAssets(); rewards = post - pre (signed)
-    P->>P: bounds check on rewards (section 5.5)
+    P->>P: pre = totalAssets(), post = value with the report, rewards = post - pre (signed)
+    alt rewards above the rise bound (5.5)
+        P->>P: defer part of elReceived, if CL growth alone is still above, hold and stop
+    else loss above the loss bound
+        P->>P: hold and stop, unless it confirms an earlier held loss
+    end
+    P->>P: apply clBalance, processedDeposits, accountedBalance += recognised elReceived
     P->>P: mint commission shares if rewards push price above the high-water mark
     P->>P: validator status updates (confirmed / invalid / exited)
     P->>P: finalize tickets <= finalizeUpToRequestId while buffer covers them
@@ -193,7 +253,7 @@ sequenceDiagram
 |---|---|---|---|
 | A. Single reporter (EOA or multisig) | Fully trusted within the bounds | Lowest | Devnet only |
 | B. N-of-M committee: members post the hash of their report for a frame; the report applies when a quorum agrees | Honest quorum; members independent of the operator | Medium: committee contract and M oracle daemons | **Proposed for v1** |
-| C. Proofs against EIP-4788 beacon roots: SSZ Merkle proofs of validator credentials and balances, checked on-chain | Only the beacon chain | High gas for balances; proofs must use a root from the last 8191 slots (≈13.6 h on the devnet, ≈27 h at 12 s slots) | **Proposed for credential confirmation** (one proof per key, cheap) in v1.1 |
+| C. Proofs against EIP-4788 beacon roots: SSZ Merkle proofs of validator credentials and balances, checked on-chain | Only the beacon chain | High gas for balances; proofs must use a root from the last 8191 slots (≈13.6 h on the devnet, ≈27 h at 12 s slots) | **Proposed for credential confirmation** (one proof per key, cheap) in v1.1. Details in 5.7, D15 |
 
 The beacon-roots contract (EIP-4788) is live on the devnet (verified, section 17). So C is
 available for credential checks without new infrastructure.
@@ -202,26 +262,65 @@ What a dishonest or compromised oracle (quorum) can do, and what limits it:
 
 | Attack | Effect | Limit |
 |---|---|---|
-| Inflate `clBalanceGwei` | Withdrawers are overpaid, holders diluted, commission minted on fake rewards | Reward bound per report (5.5); the guardian pauses reports; the owner replaces the oracle |
-| Deflate `clBalanceGwei` | Depositors buy cheap; finalizing tickets get `min(...)`, a permanent loss to them | Loss bound per report; same response |
+| Inflate within the rise bound, every frame | Slow mispricing: withdrawers overpaid, commission on fake rewards | Off-chain monitors compare reports with beacon data; the guardian pauses reports; the owner replaces the oracle. Proofs (5.7) shrink this |
+| Inflate above the rise bound | Step change in price | Report held (5.5); the guardian rejects it |
+| Deflate within the loss bound | Depositors buy cheap; finalizing tickets get `min(...)`, a permanent loss to them | Same monitoring and response |
+| Deflate above the loss bound | Step change in price | Report held; applied only by a second report `LOSS_CONFIRM_SLOTS` later or by the guardian, so the guardian has that window to reject |
 | Confirm a front-run key | The pool stakes 31 CMU into a validator it does not own | Confirmation by EIP-4788 proof (v1.1) removes this trust |
 | Withhold reports | No finalization, so withdrawals stall (claims of already-finalized tickets still work) | Owner replaces the oracle after the timelock. **Residual risk**; see D3 |
 | Wrong `elReceivedWei` | Bounded by the real unaccounted balance | On-chain check |
 
 The operator should **not** be the oracle, because the operator benefits from an inflated price
-(commission).
+(commission). The full threat model, across all actors, is in 12.5.
 
 ### 5.5 Sanity bounds
 
-Checked in `submitReport`. A failed check reverts with `ReportOutOfBounds(check, value, limit)`.
+There are two kinds of check.
 
-| Check | Proposed value | Note |
+**Structural checks** reject the report (`StaleReport` or `ReportOutOfBounds`), and nothing
+changes:
+
+| Check | Rule |
+|---|---|
+| `refSlot` | `> lastRefSlot` and `<= current slot` (computed from the immutable genesis time and slot length) |
+| `clProcessedDepositsGwei` | Between the previous value and `totalDepositedGwei` |
+| `elReceivedWei` | `<= address(this).balance - accountedBalance` now |
+| Validator ids | Confirmed or invalid: only from `Predeposited`. Exited: only from `Staked` or `ExitRequested` (slashed validators exit without a request). Dropped exit: only from `ExitRequested`, and only `EXIT_REQUEST_TIMEOUT` after the request |
+
+**Value bounds** compare `rewards = post - pre` with the pool's value before the report:
+
+| Bound | Formula | Proposal (D13) |
 |---|---|---|
-| `MAX_REWARD_APR_BPS` | 1500 (15 %/year), prorated by time since the last report | The oracle may report less `elReceivedWei` to stay inside; the rest counts next time |
-| `MAX_LOSS_BPS` per report | 500 (5 %) | A real loss above this needs the owner to raise the bound (timelocked). Safe, but slow; D13 |
-| `refSlot` | `> lastRefSlot` and `<= current slot` (from genesis time and slot length, both immutable) | |
-| `clProcessedDepositsGwei` | between the previous value and `totalDepositedGwei` | |
-| Validator status updates | confirm/invalid only from `Predeposited`; exited only from `Staked` or `ExitRequested` (slashed validators exit without a request) | |
+| Maximum rise | `pre × MAX_REWARD_APR_BPS × min(Δt, MAX_REPORT_GAP) / (10 000 × 365 days)` | 1500 bps a year (15 %). `MAX_REPORT_GAP` 7 days, so a long silence cannot unlock a big jump |
+| Maximum drop | `pre × MAX_LOSS_BPS / 10 000`, per report | 500 bps (5 %) |
+
+Real staking yield is a few percent a year, so 15 % leaves room for fee and MEV spikes. A 5 %
+drop in one frame means correlated slashing of a large part of the pool; ordinary offline
+penalties are far smaller.
+
+When a bound is broken:
+
+| Case | Result | Released by |
+|---|---|---|
+| Rise above the maximum, and `elReceivedWei` covers the excess | **Applied, clamped.** The recognised `elReceivedWei` drops by the excess. The deferred part stays unaccounted and counts in a later report (`ReportApplied.deferredElWei`). Deferral stops at the maximum rise, so it can never turn an exit into a fake loss | Automatic |
+| Rise above the maximum from CL balances alone | **Held** (`ReportHeld`, reason `MAX_RISE`). Protocol rewards cannot grow CL balances that fast. Likely causes: a third-party top-up, or a bad oracle | Guardian or owner: `confirmHeldReport(report)` (the hash must match) or `rejectHeldReport()` |
+| Drop above the maximum | **Held** (reason `MAX_LOSS`) | Applied automatically by a later report, at least `LOSS_CONFIRM_SLOTS` (proposal: 2 frames) after the first held `refSlot`, that still breaks the loss bound. Or the guardian or owner confirms early, or rejects |
+
+While a report is held (`poolSummary().isReportHeld`, `heldReport()`):
+
+- `deposit` reverts with `ReportIsHeld`: with a loss pending, new depositors would overpay.
+- `predeposit`, `stake` and finalization stop. `submitReport` keeps running.
+- `requestWithdraw`, `claim` and exits stay open. New tickets are safe: their value is
+  `min(...)`, so they also bear a loss once it is confirmed.
+- A newer report replaces the held one:
+  - If it passes the bounds, it is applied and the hold clears (the held report was a glitch).
+  - If it breaks a bound again, it becomes the held report. The loss window still counts from
+    the first held `refSlot`.
+
+The guardian can confirm a held report, not only the timelocked owner. Otherwise a real loss,
+or a legitimate top-up, would freeze finalization for the whole timelock delay. A confirmed
+report therefore needs both the oracle quorum and the guardian multisig to agree (D17). Every
+bound value is an owner parameter, so changing one goes through the timelock (D13).
 
 ### 5.6 Worked example
 
@@ -235,6 +334,48 @@ Before: 420. After: 100.5 + 320.3 = 420.8. Rewards = 0.8.
 With a 10 % commission and the price above the high-water mark, the commission is 0.08 CMU. It
 is paid as `0.08 * 400 / (420.8 - 0.08) ≈ 0.07606` new shares to the recipient. The new price
 is `420.8 / 400.07606 ≈ 1.05180`.
+
+### 5.7 Proofs against beacon roots (EIP-4788, D15)
+
+The EIP-4788 contract stores the parent beacon block root of each of the last 8191 blocks, keyed
+by timestamp. A contract can check SSZ Merkle proofs against such a root:
+
+- `block root → state_root → validators[i]`: pubkey, withdrawal credentials, slashed, exit epoch;
+- `block root → state_root → balances[i]`: the balance.
+
+Each proof is about 50 sibling hashes: 3 for the block header, 6 for `BeaconState`, about 40
+for the list and 3 for the validator container.
+
+| Use | What is proven | Cost (estimate, not measured) | Proposal |
+|---|---|---|---|
+| Credential confirmation | `validators[i]` pubkey and `withdrawal_credentials`, for one key | One proof, roughly 50–80k gas, once per key | **Complement, v1.1.** Takes the oracle out of the front-run check (5.4) |
+| Slashed and exited status | `validators[i].slashed`, `exit_epoch` | One proof per event | Complement; anyone can trigger loss handling or exit bookkeeping |
+| Balances, replacing the oracle | `balances[i]` for **every** pool validator, every frame | Linear in validators: about 5–8M gas per report at 100 validators; past a block's practical budget at a few thousand | **Not in v1.** Possible only for small pools |
+| Optimistic balances | The oracle also posts a Merkle root of per-validator balances. During a window, anyone can challenge one leaf with a 4788 proof; a successful challenge rejects the report | One proof per challenge, nothing when the oracle is honest | **Option for v2.** Low cost, removes most oracle trust |
+
+Pros:
+
+- For whatever is proven, the only trust is in the beacon chain; no committee is needed.
+- Anyone can submit a proof, so it also works when the oracle is silent.
+
+Cons and complexity:
+
+- **Proof verifier.** It needs an SSZ verifier (sha256 precompile) and generalized indices that
+  depend on the fork's `BeaconState` layout. When a fork pushes the field count past a power of
+  two, the indices change (this happened at Electra). Each such fork needs a pool upgrade before
+  it activates, or proofs stop working.
+- **Completeness.** A proof shows one validator's balance; it cannot cheaply show that the list
+  of pool validators is complete. The pool must track the beacon validator indexes (taken from
+  the credential proofs) itself.
+- **Freshness.** Roots live only 8191 slots (about 13.6 h on the devnet, about 27 h at 12 s
+  slots) and are looked up by timestamp. Missed slots need care.
+- **Prover.** An off-chain prover needs full beacon state
+  (`/eth/v2/debug/beacon/states/{id}`). Whether the devnet's read-only beacon proxy exposes
+  debug endpoints was not checked.
+- **Audit surface.** More code goes into the upgradeable pool.
+
+Proposal (D15): v1 uses the oracle with bounds. v1.1 adds credential and slashed/exit proofs.
+Decide on optimistic balances once v1 is running.
 
 ## 6. Withdrawals
 
@@ -320,8 +461,8 @@ Request format: calldata = `pubkey (48 bytes) ++ amount (uint64 big-endian, gwei
 `msg.value = fee`. Amount 0 means a full exit; a non-zero amount is a partial withdrawal. The fee
 is read with an empty-calldata call: it was 1 wei on the devnet (verified). The fee rises
 exponentially when more than 2 requests per block are queued (target 2, max 16 per block). The
-contract keeps any overpayment, so the pool sends exactly the current fee. The caller funds it
-via `msg.value`, the pool refunds the rest, and `maxFeePerRequest` caps it (`ExitFeeTooHigh`).
+contract keeps any overpayment, so the pool sends exactly the current fee. Who pays, and how
+spam is kept in check, is in 7.1.
 The beacon chain **silently ignores** a request it cannot apply: the validator is not active
 long enough, already exiting, or (for partials) not 0x02 or without excess balance. The pool
 cannot see that. So `ExitRequested` validators may be requested again, and the oracle reports
@@ -332,13 +473,54 @@ When an exit is triggered:
 | Trigger | Caller | Condition |
 |---|---|---|
 | Normal liquidity | Operator (`requestValidatorExits`) | Pending tickets exceed the buffer and exits already in flight. Operator SLA: within one frame |
-| Forced liquidity | **Anyone** (`triggerForcedExits`) | The oldest pending ticket is older than `forcedExitDelay` (proposal 3 days; devnet 1 h) **and** `bufferedAssets + exitingValidators × 32 CMU < pendingWithdrawalAssets`. The pool picks the `Staked` validators with the lowest ids; the count is `ceil(shortfall / 32 CMU)`, capped by `maxValidators` |
+| Forced liquidity | **Anyone** (`triggerForcedExits`) | The oldest pending ticket is older than `forcedExitDelay` (proposal 3 days; devnet 1 h) **and** `bufferedAssets + exitingValidators × 32 CMU < pendingWithdrawalAssets`. The pool picks the `Staked` validators with the lowest ids that were staked at least `MIN_EXIT_AGE` ago; the count is `forcedExitCount()` = `ceil(shortfall / 32 CMU)`, capped by `maxValidators` |
 | Operator removal or misbehaviour | Owner (`requestValidatorExits`) | Governance decision, timelocked |
 | Wind-down | Operator or owner | Pool `Closed` in the registry |
 | Slashing | Beacon chain | Automatic; the oracle reports it exited |
 
 The operator can also exit with a signed voluntary exit at any time. That only returns CMU to
 the pool, so it needs no protection.
+
+### 7.1 Exit request fees and spam
+
+The EIP-7002 fee is dynamic: `fee = fake_exponential(1 wei, excess, 17)`. `excess` counts queued
+requests above the target of 2 per block, and it is updated once per block. Each extra queued
+request raises the fee by about 6 %. The fee is normally 1 wei, but anyone can push it up by
+flooding the contract with requests for their own validators. Once the flood stops, the excess
+drains by 2 requests per block.
+
+Rules:
+
+1. **The caller always pays, from `msg.value`. Pool funds never pay a fee.**
+   - The pool reads the fee (`exitRequestFee()`) and requires `fee × count <= msg.value`
+     (`InsufficientFeeValue`).
+   - It forwards exactly `fee` per request and refunds the rest to `msg.sender`, last and under
+     the reentrancy lock.
+   - `msg.value` is never added to `accountedBalance`. A failed refund reverts the whole call
+     instead of leaking CMU into rewards.
+2. **The caller sets a ceiling.** `maxFeePerRequest` (`ExitFeeAboveLimit`) protects a caller whose
+   transaction lands after the fee was pushed up.
+3. **No reimbursement.** `triggerForcedExits` never pays fees back from the pool, so exits cannot
+   drain it. The caller is usually a user waiting in the queue, and at normal fees the cost is
+   negligible. D16 covers a capped reimbursement, in case fees turn out to be a barrier.
+4. **Spam exits nothing extra.** The forced path runs only once the oldest ticket is older than
+   `forcedExitDelay`. It exits at most `forcedExitCount()` validators:
+   `ceil((pendingWithdrawalAssets - bufferedAssets - exitingValidators × 32 CMU) / 32 CMU)`.
+   `ExitRequested` validators already count towards the shortfall, so calling again exits
+   nothing more. A call with nothing to do reverts (`ForcedExitNotAllowed`). An attacker only
+   wastes their own gas and fees.
+5. **No wasted requests.** The forced path skips validators staked less than `MIN_EXIT_AGE` ago
+   (activation plus `SHARD_COMMITTEE_PERIOD`, 256 epochs), because the beacon chain would drop
+   their request. If a request is dropped anyway, the oracle reports the validator in
+   `droppedExitValidatorIds` after `EXIT_REQUEST_TIMEOUT`. It returns to `Staked` and can be
+   picked again.
+6. **Bounded gas.** `maxValidators` caps the work in one call.
+7. **Operator and owner exits** (`requestValidatorExits`, `requestPartialWithdrawal`) follow
+   rules 1, 2 and 6, and are limited to those roles. An operator who exits without need only
+   returns CMU to the pool, which they could also do with a voluntary exit signed by the BLS key.
+
+What remains: a flooder can raise the global EIP-7002 fee for everyone, their own requests
+included, for as long as they keep paying exponentially more.
 
 ## 8. Withdrawal credentials: 0x02 (D5)
 
@@ -456,8 +638,9 @@ stateDiagram-v2
 
 `IStakingPoolRegistry`:
 
-- `createPool(PoolParams)` (owner only in v1, D7) deploys a `BeaconProxy`, initialises it and
-  lists it `Active`. It emits `PoolCreated(pool, operator, name, commissionBps)`.
+- `createPool(PoolParams)` is `payable`, owner only in v1 (D7). In one transaction it deploys a
+  `BeaconProxy`, initialises it, seeds it with `msg.value == seedAssets()` as dead shares (4.1)
+  and lists it `Active`. It emits `PoolCreated(pool, operator, name, commissionBps, seedAssets)`.
 - Listing status (`Active`, `Closed`, `Delisted`) is display state for the app. It is separate
   from the pool's own pause flags. `Closed` hides the deposit button. `Delisted` hides the pool
   from the default list, and users can still withdraw. To stop deposits on-chain the owner also
@@ -482,6 +665,10 @@ stateDiagram-v2
 
 The guardian or owner pauses; only the owner unpauses. `pauseReports` exists for a suspected
 oracle compromise. It freezes the share price instead of letting a bad report through.
+
+A held report (5.5) has the same effect as `pauseDeposits` on deposits and staking, and also
+stops finalization. It clears when the report is confirmed, rejected or replaced. Withdrawal
+requests, claims and exits stay open in every case.
 
 ### 12.2 Reentrancy and external calls
 
@@ -523,18 +710,45 @@ Mitigations for the proposed option:
 - Initial slashing penalty: `effective_balance / 4096` (`MIN_SLASHING_PENALTY_QUOTIENT_ELECTRA`,
   verified on the devnet), plus the correlation penalty and lost rewards. Capping validators at
   32 CMU limits the loss per incident.
-- Losses above `MAX_LOSS_BPS` in one report need the owner to raise the bound (D13).
+- A loss above `MAX_LOSS_BPS` in one report is held. It is then applied by a confirming report,
+  or by the guardian or owner (5.5).
 - First-loss cover by an operator bond is out of scope for v1 (D8).
+
+### 12.5 Threat model
+
+At risk: user CMU (buffer, beacon chain, tickets), the share price, and whether withdrawals
+keep working.
+
+| Actor | Attack | Impact | Mitigation | Residual |
+|---|---|---|---|---|
+| Anyone | First-depositor or donation inflation (4.1) | Steal part of the next deposit | No instant recognition, rise bound, dead shares, virtual shares, `minDeposit` | None known |
+| Anyone | Forced CMU transfer (`SELFDESTRUCT`, coinbase, validator with pool credentials) | Move the price | Recognised only through a bounded report (4.1) | A gift to holders |
+| User | Deposit just before a positive report, withdraw after | One frame of rewards without staking | Frequent reports; tickets stop earning at request; rise bound | Small dilution, accepted |
+| User | Request a withdrawal ahead of a known loss | Leave at the old price | `min(request, finalization)` value | None |
+| Anyone | Spam forced exits or flood EIP-7002 | Exit too many validators; drain the pool through fees | Count sized to the shortfall; caller pays from `msg.value`; no reimbursement (7.1) | Can raise the global 7002 fee while paying for it |
+| Anyone | Reenter through a `claim` payout or a fee refund | Double payout | Checks-effects-interactions plus a transient lock (12.2) | None known |
+| Operator | Front-run their own key with foreign credentials | Steal the pre-deposit | 1 CMU pre-deposit, confirmation before staking, vetted key limit (10.1) | 1 CMU per key (D8). Trust in the oracle's confirmation until proofs (D15) |
+| Operator | Go offline, refuse to exit | Penalties; withdrawals stall | Forced exits by anyone; the owner can exit validators and replace the operator | Penalties until the exits complete |
+| Operator | Redirect fee-recipient rewards | Users lose EL rewards | Oracle flags it (D10) | Not enforceable on-chain |
+| Operator | Raise commission | Takes more of the rewards | Cap, timelock, owner can cancel (9) | Up to the cap |
+| Oracle quorum | Misreport within the bounds, every frame | Slow mispricing | Monitoring, guardian pauses reports, owner replaces the oracle | Up to the bound per frame until noticed; proofs reduce it (D15) |
+| Oracle quorum | Large fake rise or loss | Step change in price | Held (5.5); the guardian rejects it | A fake loss applies if a second fake report lands `LOSS_CONFIRM_SLOTS` later and the guardian has not acted |
+| Oracle quorum | Confirm a front-run key | 31 CMU staked into a foreign validator | Vetted key limit; credential proofs (D15) | Until v1.1 |
+| Oracle quorum | Stop reporting | No finalization; withdrawals stall | Owner replaces the oracle (timelock) | Stall for the timelock delay (D3) |
+| Guardian | Confirm a fake held report together with a compromised oracle | Step change in price | Needs both to collude; owner replaces both | Collusion (D17) |
+| Guardian | Pause deposits or reports | Liveness only | Owner unpauses; withdrawals and exits are never paused | A report pause stalls finalization |
+| Owner / timelock | Malicious upgrade or parameter change | Total loss | Delay of at least the worst-case withdrawal time, guardian cancels, public announcement (12.3) | Users who cannot exit within the delay |
+| Beacon chain | Slashing, penalties | Loss | Shared pro rata; no commission below the high-water mark; 32 CMU per validator | Inherent to staking |
 
 ## 13. App read model (Delegate screens)
 
 | Screen | Calls | Events |
 |---|---|---|
 | Pool list | `registry.getPools(offset, limit)`; filter `Delisted` | `PoolCreated`, `PoolStatusChanged` |
-| Pool detail | `pool.poolSummary()`; `pool.getValidators(offset, limit)` | `ReportApplied`: share price after each report = `totalAssets / totalShares`; APR from two reports' prices and timestamps |
+| Pool detail | `pool.poolSummary()` (show a banner when `isReportHeld`); `pool.getValidators(offset, limit)` | `ReportApplied`: share price after each report = `totalAssets / totalShares`; APR from two reports' prices and timestamps. `ReportHeld`, `HeldReportConfirmed`, `HeldReportRejected` |
 | My position | `pool.positionOf(account)`: shares, value, cost basis, pending shares, claimable | |
 | Estimated rewards | Earned so far = `assets - costBasis` (negative after losses); projected = `assets × APR` from `ReportApplied` | `ReportApplied` |
-| Pending withdrawals | `pool.withdrawalRequestIdsOf(account, offset, limit)`; `getWithdrawalRequest(id)`; `lastFinalizedRequestId()`; `lastFinalizedCumulativeMaxAssets()`; `forcedExitEligibleAt()` | `WithdrawalRequested`, `WithdrawalFinalized`, `WithdrawalClaimed` |
+| Pending withdrawals | `pool.withdrawalRequestIdsOf(account, offset, limit)`; `getWithdrawalRequest(id)`; `lastFinalizedRequestId()`; `lastFinalizedCumulativeMaxAssets()`; `forcedExitEligibleAt()`. For a "speed up" button: `forcedExitCount()` and `exitRequestFee()` (the cost is `count × fee`, paid by the user) | `WithdrawalRequested`, `WithdrawalFinalized`, `WithdrawalClaimed` |
 | History | | `Deposited(account)`, `WithdrawalRequested(owner)`, `WithdrawalFinalized(owner)`, `WithdrawalClaimed(owner)`, all with `account`/`owner` indexed |
 
 Queue position for a ticket:
@@ -595,8 +809,11 @@ Rejected alternatives:
 | D10 | Execution-layer fee recipient | Operators set the pool address as fee recipient; the oracle flags blocks that pay elsewhere | Fees go to the pool only if the operator configures it; not enforceable on-chain |
 | D11 | ABI package name | Public npm package, name TBD | Section 14 |
 | D12 | License and source verification | `UNLICENSED` for now; no explorer verification decided | Public source helps users trust the pool |
-| D13 | Report frame and bounds | 225 epochs frame, `MAX_REWARD_APR_BPS` 1500, `MAX_LOSS_BPS` 500, `BUFFER_TARGET_BPS` 500, `forcedExitDelay` 3 days (devnet 1 h) | Tighter bounds = safer against the oracle, slower on real losses |
+| D13 | Report frame, bounds and exit timings | Frame 225 epochs; `MAX_REWARD_APR_BPS` 1500; `MAX_REPORT_GAP` 7 days; `MAX_LOSS_BPS` 500; `LOSS_CONFIRM_SLOTS` 2 frames; `BUFFER_TARGET_BPS` 500; `forcedExitDelay` 3 days (devnet 1 h); `MIN_EXIT_AGE` activation + 256 epochs; `EXIT_REQUEST_TIMEOUT` 1 frame after the expected exit epoch; `seedAssets` 1 CMU; `virtualShares` 10**3 | Tighter bounds are safer against the oracle but hold more real events |
 | D14 | High-water mark for commission | Yes | Operator does not earn commission on recovering its own losses |
+| D15 | Proofs against beacon roots (EIP-4788) | v1.1: credential and slashed/exit proofs as a complement. Balances stay oracle-reported; optimistic balance challenges are decided after v1 | Section 5.7: less trust, against gas, fork maintenance and prover infrastructure |
+| D16 | Fee reimbursement for forced exits | None: the caller pays from `msg.value` | A capped reimbursement (only for calls that exit validators, at most a small multiple of the base fee) helps users when fees are high, but opens a drain path that must be guarded |
+| D17 | Who confirms a held report | Guardian or owner. A held loss also applies after a confirming report | Owner only resists guardian+oracle collusion, but freezes finalization for the timelock delay |
 
 ## 16. Compiler and EVM version
 
@@ -612,8 +829,16 @@ The devnet's existing `CointMU-Node/devnet/contracts` uses `0.8.28` / `prague`; 
 Verified 2026-12-05: both interfaces compile with the official `solc-linux-amd64-v0.8.39+commit.ce47f2c8`
 binary (sha256 `b8b0642d…c666`, matching `list.json`) and `--evm-version osaka`, with no
 warnings. The ABIs have no overloaded names, so ethers v6 can call every function by name.
-`forge build` itself was not run, because Foundry is not installed on the machine that wrote
-this spec.
+
+CI (`.github/workflows/ci.yml`) runs on every pull request and push to `main`, with Foundry
+`v1.10.1` and actions pinned by commit SHA:
+
+1. `forge fmt --check`;
+2. `forge build --sizes` (solc and EVM version from `foundry.toml`);
+3. a check that every artifact's metadata says solc `0.8.39` and EVM `osaka`.
+
+The same `forge fmt --check` and `forge build` also passed locally with the Foundry v1.10.1
+release binary (its sha256 matches the release digest).
 
 ## 17. Devnet facts (read-only checks, 2026-12-05)
 
@@ -639,9 +864,15 @@ withdraw to test account 0, not to a pool.
 
 ## 18. Next steps (not in this PR)
 
-1. Rizki decides D1 to D14.
-2. Implementation plan: pool, registry, oracle committee, with Foundry tests (deposit/withdraw
-   math, report bounds, FIFO finalization, forced exits, reentrancy, upgrade storage layout).
+1. Rizki decides D1 to D17.
+2. Implementation plan: pool, registry and oracle committee, with Foundry tests for:
+   - deposit and withdraw math and rounding;
+   - inflation and donation scenarios;
+   - report bounds, deferral and held reports;
+   - FIFO finalization;
+   - forced exits and fee refunds;
+   - reentrancy;
+   - upgrade storage layout.
 3. Release CI for the ABI package (section 14).
 4. Deploy to the devnet with a single-EOA oracle; run the full deposit → stake → report → exit →
    claim cycle.
