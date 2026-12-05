@@ -1,0 +1,17 @@
+# Foundry build output
+out/
+cache/
+broadcast/
+
+# Secrets
+.env
+.env.*
+*.key
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+node_modules/

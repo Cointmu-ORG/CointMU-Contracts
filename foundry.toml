@@ -1,0 +1,11 @@
+[profile.default]
+src = "src"
+test = "test"
+out = "out"
+libs = ["lib"]
+cache_path = "cache"
+# Pinned compiler. 0.8.31 was the first release with full Fusaka support and `osaka` as the
+# default EVM version; 0.8.39 (2026-11-19) is the latest stable release.
+solc_version = "0.8.39"
+# Matches the CointMU PoS devnet (chain 19129), which runs Fulu/Osaka (Fusaka) from genesis.
+evm_version = "osaka"
