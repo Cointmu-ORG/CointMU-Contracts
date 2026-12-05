@@ -1,0 +1,543 @@
+// SPDX-License-Identifier: UNLICENSED
+pragma solidity ^0.8.31;
+
+/// @title IStakingPool
+/// @notice One native-CMU staking pool. Users deposit CMU and receive pool shares. An operator
+///         runs the pool's validators, whose withdrawal credentials point to this contract.
+///         Share price = totalAssets / totalShares. totalAssets comes from on-chain balances plus
+///         the validator balances reported by the oracle, never from events.
+/// @dev Design spec: docs/staking-pool-spec.md. Units: `assets` are in wei, consensus-layer
+///      amounts (`...Gwei`) are in gwei. Validator ids are indexes into this pool's key list,
+///      not beacon-chain validator indexes. Shares are not transferable in v1 (open decision D6).
+interface IStakingPool {
+    // ---------------------------------------------------------------------------------------
+    // Types
+    // ---------------------------------------------------------------------------------------
+
+    /// @notice Lifecycle of one validator key added by the operator.
+    enum ValidatorStatus {
+        /// Unused zero value; returned for ids that do not exist.
+        None,
+        /// Key and pre-deposit signature stored, no CMU sent yet.
+        Registered,
+        /// Pre-deposit (1 CMU) sent; waiting for the oracle to confirm the credentials.
+        Predeposited,
+        /// Oracle confirmed the beacon validator uses this pool's withdrawal credentials.
+        Confirmed,
+        /// Remaining stake sent; the validator is (or will become) active.
+        Staked,
+        /// A full exit was requested through EIP-7002.
+        ExitRequested,
+        /// Oracle reported the validator as fully withdrawn.
+        Exited,
+        /// Removed before staking, or the oracle found foreign credentials (front-run).
+        Invalid
+    }
+
+    /// @notice One validator key and its pool-side state.
+    struct Validator {
+        /// BLS public key, 48 bytes.
+        bytes pubkey;
+        ValidatorStatus status;
+        /// Total CMU this pool sent to the deposit contract for this key, in gwei.
+        uint64 depositedGwei;
+        /// Block timestamp of the last status change.
+        uint64 updatedAt;
+    }
+
+    /// @notice Lifecycle of a withdrawal request (ticket).
+    enum WithdrawalStatus {
+        /// Unused zero value; returned for ids that do not exist.
+        None,
+        /// Shares are escrowed in the pool; waiting for liquidity and the next report.
+        Pending,
+        /// Value is fixed and CMU is reserved; the owner can claim.
+        Finalized,
+        /// CMU was paid out.
+        Claimed
+    }
+
+    /// @notice One withdrawal request.
+    struct WithdrawalRequest {
+        address owner;
+        WithdrawalStatus status;
+        /// Shares escrowed by the request (burned at finalization).
+        uint256 shares;
+        /// Value of `shares` at request time, in wei. The final value is never higher.
+        uint256 maxAssets;
+        /// Value fixed at finalization, in wei: min(maxAssets, value at finalization). Zero
+        /// while pending.
+        uint256 assets;
+        /// Sum of maxAssets of all requests up to and including this one, in wei. Queue ahead
+        /// of this request = cumulativeMaxAssets - maxAssets - lastFinalizedCumulativeMaxAssets().
+        uint256 cumulativeMaxAssets;
+        uint64 requestedAt;
+        uint64 finalizedAt;
+    }
+
+    /// @notice A user's position, in one call, for the "my position" screen.
+    struct Position {
+        /// Shares held (excluding shares escrowed in pending withdrawal requests).
+        uint256 shares;
+        /// Current value of `shares`, in wei.
+        uint256 assets;
+        /// Principal still in the pool, in wei: deposits minus the cost basis of the shares that
+        /// were requested for withdrawal. `assets - costBasis` is the estimated reward
+        /// (negative after losses).
+        uint256 costBasis;
+        /// Shares escrowed in this account's pending requests.
+        uint256 pendingWithdrawalShares;
+        /// CMU this account can claim right now, in wei (finalized, unclaimed requests).
+        uint256 claimableAssets;
+    }
+
+    /// @notice Pool state, in one call, for the "pool detail" screen.
+    struct PoolSummary {
+        string name;
+        address operator;
+        uint16 commissionBps;
+        /// Pending commission change (0 bps and 0 eta if none).
+        uint16 pendingCommissionBps;
+        uint64 pendingCommissionEta;
+        uint256 totalAssets;
+        uint256 totalShares;
+        uint256 minDeposit;
+        /// Unstaked CMU available for staking or withdrawals, in wei.
+        uint256 bufferedAssets;
+        /// CMU reserved for finalized, unclaimed withdrawals, in wei. Not part of totalAssets.
+        uint256 reservedAssets;
+        /// Value of all pending (unfinalized) withdrawal requests at request time, in wei.
+        uint256 pendingWithdrawalAssets;
+        /// Sum of pool validator balances at the last report, in gwei.
+        uint64 clBalanceGwei;
+        uint32 stakedValidators;
+        /// Validators that are Registered, Predeposited or Confirmed.
+        uint32 pendingValidators;
+        uint32 exitingValidators;
+        uint64 lastReportRefSlot;
+        uint64 lastReportTimestamp;
+        bool depositsPaused;
+        bool reportsPaused;
+    }
+
+    /// @notice Oracle report for one frame. Consensus-layer values are taken at `refSlot`.
+    /// @dev The pool cannot tell beacon withdrawals from other incoming CMU, and they arrive
+    ///      without calling code (EIP-4895). `elReceivedWei` is the pool's unaccounted balance at
+    ///      the execution block of `refSlot`, so CL and EL figures describe the same moment. CMU
+    ///      that arrives after `refSlot` is recognised by the next report.
+    struct OracleReport {
+        /// Beacon slot the report describes. Must be greater than the last report's.
+        uint64 refSlot;
+        /// Sum of the balances of all pool validators at refSlot, in gwei.
+        uint64 clBalanceGwei;
+        /// Cumulative pool deposits the beacon chain has processed by refSlot, in gwei.
+        uint64 clProcessedDepositsGwei;
+        /// Unaccounted CMU held by the pool at refSlot's execution block, in wei: withdrawals,
+        /// fee-recipient rewards and donations. Must be <= the unaccounted balance now.
+        uint256 elReceivedWei;
+        /// Predeposited validators whose beacon withdrawal credentials equal this pool's.
+        uint256[] confirmedValidatorIds;
+        /// Predeposited validators with foreign credentials or an invalid deposit.
+        uint256[] invalidValidatorIds;
+        /// Validators that are fully withdrawn (balance swept to the pool).
+        uint256[] exitedValidatorIds;
+        /// Finalize pending requests up to and including this id (0 = finalize none).
+        uint256 finalizeUpToRequestId;
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Events: deposits and withdrawals (history screen)
+    // ---------------------------------------------------------------------------------------
+
+    /// @notice CMU was deposited and shares were minted.
+    event Deposited(address indexed account, uint256 assets, uint256 shares);
+
+    /// @notice A withdrawal request was created; `shares` moved into escrow.
+    event WithdrawalRequested(
+        uint256 indexed requestId, address indexed owner, uint256 shares, uint256 maxAssets
+    );
+
+    /// @notice A pending request was finalized: its shares were burned and `assets` reserved.
+    event WithdrawalFinalized(uint256 indexed requestId, address indexed owner, uint256 assets);
+
+    /// @notice A finalized request was paid out.
+    event WithdrawalClaimed(uint256 indexed requestId, address indexed owner, uint256 assets);
+
+    // ---------------------------------------------------------------------------------------
+    // Events: accounting
+    // ---------------------------------------------------------------------------------------
+
+    /// @notice An oracle report was applied.
+    /// @param rewards Change in pool value over the frame, in wei; negative for losses
+    ///        (slashing, penalties). Excludes user deposits and withdrawals.
+    /// @param commissionShares Shares minted to the commission recipient (0 on losses or below
+    ///        the high-water mark).
+    event ReportApplied(
+        uint64 indexed refSlot,
+        uint64 clBalanceGwei,
+        int256 rewards,
+        uint256 commissionShares,
+        uint256 totalAssets,
+        uint256 totalShares
+    );
+
+    // ---------------------------------------------------------------------------------------
+    // Events: validators
+    // ---------------------------------------------------------------------------------------
+
+    /// @notice The operator added a key.
+    event ValidatorAdded(uint256 indexed validatorId, bytes pubkey);
+
+    /// @notice A key was removed before staking, or marked invalid by the oracle.
+    event ValidatorInvalidated(uint256 indexed validatorId, bytes pubkey);
+
+    /// @notice CMU was sent to the deposit contract for a key. `isPredeposit` is true for the
+    ///         first 1 CMU deposit.
+    event ValidatorDeposited(
+        uint256 indexed validatorId, bytes pubkey, uint64 amountGwei, bool isPredeposit
+    );
+
+    /// @notice The oracle confirmed the key's beacon withdrawal credentials point to this pool.
+    event ValidatorConfirmed(uint256 indexed validatorId, bytes pubkey);
+
+    /// @notice A full exit was requested through EIP-7002.
+    /// @param isForced True when triggered permissionlessly by the withdrawal-queue rule.
+    event ValidatorExitRequested(
+        uint256 indexed validatorId, bytes pubkey, bool isForced, uint256 feePaid
+    );
+
+    /// @notice A partial withdrawal was requested through EIP-7002 (0x02 validators only).
+    event PartialWithdrawalRequested(
+        uint256 indexed validatorId, bytes pubkey, uint64 amountGwei, uint256 feePaid
+    );
+
+    /// @notice The oracle reported the validator as fully withdrawn.
+    event ValidatorExited(uint256 indexed validatorId, bytes pubkey);
+
+    // ---------------------------------------------------------------------------------------
+    // Events: governance
+    // ---------------------------------------------------------------------------------------
+
+    /// @notice The operator proposed a commission increase; it applies at `eta`.
+    event CommissionChangeProposed(uint16 newBps, uint64 eta);
+
+    /// @notice The commission changed (a decrease applies at once).
+    event CommissionChanged(uint16 oldBps, uint16 newBps);
+
+    /// @notice The owner cancelled a pending commission change.
+    event CommissionChangeCancelled(uint16 cancelledBps);
+
+    /// @notice The address that receives commission shares changed.
+    event CommissionRecipientChanged(address indexed oldRecipient, address indexed newRecipient);
+
+    /// @notice A role address changed. `role` is keccak256 of "OPERATOR", "ORACLE" or
+    ///         "GUARDIAN".
+    event RoleChanged(bytes32 indexed role, address indexed oldAccount, address indexed newAccount);
+
+    /// @notice A numeric parameter changed. `parameter` is keccak256 of its name, for example
+    ///         "MIN_DEPOSIT", "BUFFER_TARGET_BPS" or "VETTED_KEY_LIMIT".
+    event ParameterChanged(bytes32 indexed parameter, uint256 oldValue, uint256 newValue);
+
+    /// @notice Deposits and staking were paused or unpaused.
+    event DepositsPausedSet(address indexed by, bool isPaused);
+
+    /// @notice Oracle reports were paused or unpaused.
+    event ReportsPausedSet(address indexed by, bool isPaused);
+
+    // ---------------------------------------------------------------------------------------
+    // Errors
+    // ---------------------------------------------------------------------------------------
+
+    /// @notice The caller does not hold the role the function requires.
+    error Unauthorized(address caller);
+    /// @notice A required address argument was zero.
+    error ZeroAddress();
+    /// @notice A required amount argument was zero.
+    error ZeroAmount();
+    /// @notice `deposit` received less than `minDeposit`.
+    error DepositTooSmall(uint256 amount, uint256 minimum);
+    /// @notice Deposits and staking are paused.
+    error DepositsPaused();
+    /// @notice Oracle reports are paused.
+    error ReportsPaused();
+    /// @notice The account holds fewer free shares than requested.
+    error InsufficientShares(uint256 available, uint256 requested);
+    /// @notice No withdrawal request has this id.
+    error UnknownRequest(uint256 requestId);
+    /// @notice The caller does not own this withdrawal request.
+    error NotRequestOwner(uint256 requestId, address caller);
+    /// @notice The request is not in the status the call needs.
+    error InvalidRequestStatus(uint256 requestId, WithdrawalStatus status);
+    /// @notice Sending CMU to the request owner failed.
+    error TransferFailed(address recipient, uint256 amount);
+    /// @notice A commission above the hard cap.
+    error CommissionAboveCap(uint16 bps, uint16 cap);
+    /// @notice No commission change is pending.
+    error NoPendingCommission();
+    /// @notice The pending commission change cannot apply before `eta`.
+    error CommissionTimelockActive(uint64 eta);
+    /// @notice A key was not 48 bytes or a signature was not 96 bytes.
+    error InvalidKeyData(uint256 index);
+    /// @notice The pubkey was already added to this pool.
+    error DuplicatePubkey(bytes pubkey);
+    /// @notice Adding keys would exceed the owner-set vetted key limit.
+    error VettedKeyLimitExceeded(uint256 limit);
+    /// @notice No validator has this id.
+    error UnknownValidator(uint256 validatorId);
+    /// @notice The validator is not in the status the call needs.
+    error InvalidValidatorStatus(uint256 validatorId, ValidatorStatus status);
+    /// @notice Not enough buffered CMU, after the withdrawal reserve, for this deposit.
+    error InsufficientBuffer(uint256 available, uint256 needed);
+    /// @notice The report's refSlot is not newer than the last applied report.
+    error StaleReport(uint64 refSlot, uint64 lastRefSlot);
+    /// @notice A report value failed a sanity bound. `check` names the bound, for example
+    ///         keccak256("MAX_REWARD_BPS"), keccak256("MAX_LOSS_BPS") or
+    ///         keccak256("EL_RECEIVED").
+    error ReportOutOfBounds(bytes32 check, uint256 value, uint256 limit);
+    /// @notice The EIP-7002 fee is above the caller's limit or above msg.value.
+    error ExitFeeTooHigh(uint256 fee, uint256 available);
+    /// @notice The call to the EIP-7002 withdrawal request contract failed.
+    error ExitRequestFailed(uint256 validatorId);
+    /// @notice Forced exits are not allowed yet: the queue is short or still young enough.
+    error ForcedExitNotAllowed(uint64 eligibleAt);
+    /// @notice A pagination limit above the maximum page size.
+    error PageLimitTooLarge(uint256 limit, uint256 max);
+
+    // ---------------------------------------------------------------------------------------
+    // Users
+    // ---------------------------------------------------------------------------------------
+
+    /// @notice Deposits msg.value CMU and mints shares to the caller at the current share price.
+    /// @dev Works while reports are paused; reverts while deposits are paused. The share price
+    ///      only moves at reports, so a deposit always gets the fair price of its block.
+    /// @return shares Shares minted.
+    function deposit() external payable returns (uint256 shares);
+
+    /// @notice Moves `shares` from the caller into escrow and opens a withdrawal request. The
+    ///         request stops earning rewards now and keeps bearing losses until finalization:
+    ///         its final value is min(value now, value at finalization).
+    /// @dev Never paused.
+    /// @return requestId Id of the new request.
+    function requestWithdraw(uint256 shares) external returns (uint256 requestId);
+
+    /// @notice Pays a finalized request to its owner (the caller).
+    /// @dev Never paused. Only the request owner can claim.
+    /// @return assets CMU paid, in wei.
+    function claim(uint256 requestId) external returns (uint256 assets);
+
+    // ---------------------------------------------------------------------------------------
+    // Operator
+    // ---------------------------------------------------------------------------------------
+
+    /// @notice Adds validator keys. Each signature must be the BLS deposit signature over
+    ///         (pubkey, withdrawalCredentials(), 1 CMU), the pre-deposit message.
+    /// @dev The pool builds the withdrawal credentials and the deposit data root itself; the
+    ///      operator cannot supply either. Reverts above the vetted key limit.
+    function addValidators(bytes[] calldata pubkeys, bytes[] calldata signatures) external;
+
+    /// @notice Marks Registered keys Invalid so they are never deposited.
+    function removeValidators(uint256[] calldata validatorIds) external;
+
+    /// @notice Sends the 1 CMU pre-deposit for Registered keys. At most 1 CMU per key is at risk
+    ///         if the operator front-ran the key with foreign credentials.
+    function predeposit(uint256[] calldata validatorIds) external;
+
+    /// @notice Sends the rest of the stake for Confirmed keys from the buffer, so each reaches
+    ///         `stakePerValidatorGwei()`. Reverts if the buffer would fall below what pending
+    ///         withdrawals and the buffer target need.
+    function stake(uint256[] calldata validatorIds) external;
+
+    /// @notice Requests full exits through EIP-7002. Operator or owner. msg.value pays the
+    ///         request fees; the rest is refunded. ExitRequested validators may be requested again
+    ///         (the beacon chain drops requests it cannot apply without reverting here).
+    /// @param maxFeePerRequest Highest fee per request the caller accepts.
+    function requestValidatorExits(uint256[] calldata validatorIds, uint256 maxFeePerRequest)
+        external
+        payable;
+
+    /// @notice Requests a partial withdrawal of `amountGwei` above the 32 CMU activation balance
+    ///         through EIP-7002 (0x02 validators only). msg.value pays the fee.
+    function requestPartialWithdrawal(uint256 validatorId, uint64 amountGwei, uint256 maxFee)
+        external
+        payable;
+
+    /// @notice Proposes a new commission. A decrease applies at once; an increase applies after
+    ///         `commissionTimelock()` via `applyCommission`.
+    function proposeCommission(uint16 newBps) external;
+
+    /// @notice Applies a pending commission increase once its eta has passed. Anyone can call.
+    function applyCommission() external;
+
+    // ---------------------------------------------------------------------------------------
+    // Permissionless safety valve
+    // ---------------------------------------------------------------------------------------
+
+    /// @notice Requests full exits through EIP-7002 when the oldest pending withdrawal request is
+    ///         older than `forcedExitDelay()` and buffer plus exits already in flight cannot cover
+    ///         the queue. The pool picks the Staked validators with the lowest ids; at most
+    ///         `maxValidators`. msg.value pays the fees; the rest is refunded.
+    /// @dev Lets users get their CMU back without trusting the operator to exit validators.
+    function triggerForcedExits(uint256 maxValidators, uint256 maxFeePerRequest) external payable;
+
+    // ---------------------------------------------------------------------------------------
+    // Oracle
+    // ---------------------------------------------------------------------------------------
+
+    /// @notice Applies a report: updates accounting, mints commission, records validator status
+    ///         changes and finalizes withdrawal requests up to `finalizeUpToRequestId` while
+    ///         liquidity allows.
+    function submitReport(OracleReport calldata report) external;
+
+    // ---------------------------------------------------------------------------------------
+    // Guardian and owner
+    // ---------------------------------------------------------------------------------------
+
+    /// @notice Pauses deposit, addValidators, predeposit and stake. Guardian or owner.
+    function pauseDeposits() external;
+
+    /// @notice Unpauses deposits and staking. Owner only.
+    function unpauseDeposits() external;
+
+    /// @notice Pauses submitReport, for a suspected oracle compromise. Guardian or owner.
+    function pauseReports() external;
+
+    /// @notice Unpauses submitReport. Owner only.
+    function unpauseReports() external;
+
+    /// @notice Cancels a pending commission increase. Owner only.
+    function cancelCommission() external;
+
+    /// @notice Sets the address that receives commission shares. Owner only.
+    function setCommissionRecipient(address recipient) external;
+
+    /// @notice Replaces the operator, oracle or guardian. Owner only.
+    /// @param role keccak256 of "OPERATOR", "ORACLE" or "GUARDIAN".
+    function setRole(bytes32 role, address account) external;
+
+    /// @notice Sets a numeric parameter (see ParameterChanged). Owner only.
+    function setParameter(bytes32 parameter, uint256 value) external;
+
+    // ---------------------------------------------------------------------------------------
+    // Views: share accounting
+    // ---------------------------------------------------------------------------------------
+
+    /// @notice Pool value backing all shares, in wei: buffered + CL balance at the last report +
+    ///         deposits in flight to the beacon chain. Excludes reserved and unreported CMU.
+    function totalAssets() external view returns (uint256);
+
+    /// @notice All shares in existence, including shares escrowed in pending requests.
+    function totalShares() external view returns (uint256);
+
+    /// @notice Free shares of `account` (excluding escrowed shares).
+    function sharesOf(address account) external view returns (uint256);
+
+    /// @notice Value of `shares` at the current share price, in wei (rounded down).
+    function convertToAssets(uint256 shares) external view returns (uint256);
+
+    /// @notice Shares that `assets` buys at the current share price (rounded down).
+    function convertToShares(uint256 assets) external view returns (uint256);
+
+    /// @notice Minimum deposit, in wei.
+    function minDeposit() external view returns (uint256);
+
+    /// @notice Pool state in one call (pool detail screen).
+    function poolSummary() external view returns (PoolSummary memory);
+
+    /// @notice A user's position in one call (my position screen).
+    function positionOf(address account) external view returns (Position memory);
+
+    // ---------------------------------------------------------------------------------------
+    // Views: withdrawals
+    // ---------------------------------------------------------------------------------------
+
+    /// @notice One withdrawal request.
+    function getWithdrawalRequest(uint256 requestId)
+        external
+        view
+        returns (WithdrawalRequest memory);
+
+    /// @notice Request ids of `account`, newest first, paginated.
+    function withdrawalRequestIdsOf(address account, uint256 offset, uint256 limit)
+        external
+        view
+        returns (uint256[] memory requestIds, uint256 total);
+
+    /// @notice Highest finalized request id (requests finalize in id order).
+    function lastFinalizedRequestId() external view returns (uint256);
+
+    /// @notice cumulativeMaxAssets of the last finalized request (0 if none).
+    function lastFinalizedCumulativeMaxAssets() external view returns (uint256);
+
+    /// @notice Id the next request will get.
+    function nextRequestId() external view returns (uint256);
+
+    /// @notice Timestamp after which `triggerForcedExits` is allowed, or 0 if no request is
+    ///         pending.
+    function forcedExitEligibleAt() external view returns (uint64);
+
+    /// @notice How long the oldest pending request must wait before forced exits are allowed,
+    ///         in seconds.
+    function forcedExitDelay() external view returns (uint64);
+
+    // ---------------------------------------------------------------------------------------
+    // Views: validators
+    // ---------------------------------------------------------------------------------------
+
+    /// @notice 0x02 withdrawal credentials of this pool: 0x02 ++ 11 zero bytes ++ address(this).
+    function withdrawalCredentials() external view returns (bytes32);
+
+    /// @notice CMU each validator is staked up to, in gwei (32 CMU in v1).
+    function stakePerValidatorGwei() external view returns (uint64);
+
+    /// @notice Number of keys ever added (ids are 0 .. validatorCount - 1).
+    function validatorCount() external view returns (uint256);
+
+    /// @notice One validator.
+    function getValidator(uint256 validatorId) external view returns (Validator memory);
+
+    /// @notice Validators by id range, paginated.
+    function getValidators(uint256 offset, uint256 limit)
+        external
+        view
+        returns (Validator[] memory validators);
+
+    // ---------------------------------------------------------------------------------------
+    // Views: governance
+    // ---------------------------------------------------------------------------------------
+
+    /// @notice Display name of the pool.
+    function name() external view returns (string memory);
+
+    /// @notice Current commission on rewards, in basis points.
+    function commissionBps() external view returns (uint16);
+
+    /// @notice Hard cap on the commission, in basis points. Immutable.
+    function maxCommissionBps() external view returns (uint16);
+
+    /// @notice Delay before a commission increase applies, in seconds.
+    function commissionTimelock() external view returns (uint64);
+
+    /// @notice Pending commission change; (0, 0) if none.
+    function pendingCommission() external view returns (uint16 bps, uint64 eta);
+
+    /// @notice Receiver of commission shares.
+    function commissionRecipient() external view returns (address);
+
+    /// @notice Share price below which no commission is charged, in wei per 1e18 shares.
+    function highWaterMark() external view returns (uint256);
+
+    function owner() external view returns (address);
+
+    function operator() external view returns (address);
+
+    function oracle() external view returns (address);
+
+    function guardian() external view returns (address);
+
+    function depositsPaused() external view returns (bool);
+
+    function reportsPaused() external view returns (bool);
+
+    /// @notice The registry that created this pool.
+    function registry() external view returns (address);
+}
