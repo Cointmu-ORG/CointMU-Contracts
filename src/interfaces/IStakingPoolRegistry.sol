@@ -56,9 +56,10 @@ interface IStakingPoolRegistry {
     // Events
     // ---------------------------------------------------------------------------------------
 
-    /// @notice A pool was created and listed as Active.
+    /// @notice A pool was created, seeded with `seedAssets` (minted as dead shares) and listed
+    ///         as Active.
     event PoolCreated(
-        address indexed pool, address indexed operator, string name, uint16 commissionBps
+        address indexed pool, address indexed operator, string name, uint16 commissionBps, uint256 seedAssets
     );
 
     /// @notice The registry owner changed a pool's listing status.
@@ -80,6 +81,8 @@ interface IStakingPoolRegistry {
     error CommissionAboveCap(uint16 bps, uint16 cap);
     /// @notice The status change is not allowed (for example, to None).
     error InvalidStatus(PoolStatus status);
+    /// @notice msg.value of `createPool` is not exactly `seedAssets()`.
+    error InvalidSeed(uint256 sent, uint256 required);
     /// @notice A pagination limit above `maxPageSize()`.
     error PageLimitTooLarge(uint256 limit, uint256 max);
 
@@ -87,10 +90,12 @@ interface IStakingPoolRegistry {
     // Owner
     // ---------------------------------------------------------------------------------------
 
-    /// @notice Deploys a new pool (BeaconProxy) and lists it as Active. Owner only.
-    /// @dev Permissioned in v1: operators are onboarded by the owner (open decision D7).
+    /// @notice Deploys a new pool (BeaconProxy), initialises it and seeds it with msg.value =
+    ///         `seedAssets()`, all in one transaction, then lists it as Active. Owner only.
+    /// @dev The seed is minted as dead shares to an unspendable address, so no one can ever be
+    ///      the first depositor of an empty pool. Permissioned in v1 (open decision D7).
     /// @return pool Address of the new pool; also the address in its withdrawal credentials.
-    function createPool(PoolParams calldata params) external returns (address pool);
+    function createPool(PoolParams calldata params) external payable returns (address pool);
 
     /// @notice Changes a pool's listing status. Owner only.
     function setPoolStatus(address pool, PoolStatus status) external;
@@ -107,10 +112,7 @@ interface IStakingPoolRegistry {
 
     /// @notice Pool list rows by creation index, paginated. Includes every status; the app
     ///         filters out Delisted pools by default.
-    function getPools(uint256 offset, uint256 limit)
-        external
-        view
-        returns (PoolInfo[] memory pools, uint256 total);
+    function getPools(uint256 offset, uint256 limit) external view returns (PoolInfo[] memory pools, uint256 total);
 
     /// @notice One pool list row. Reverts with UnknownPool for foreign addresses.
     function getPool(address pool) external view returns (PoolInfo memory);
@@ -126,6 +128,9 @@ interface IStakingPoolRegistry {
 
     /// @notice Registry owner (the governance timelock).
     function owner() external view returns (address);
+
+    /// @notice CMU each new pool is seeded with, in wei.
+    function seedAssets() external view returns (uint256);
 
     /// @notice Largest `limit` accepted by `getPools`.
     function maxPageSize() external view returns (uint256);

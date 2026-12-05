@@ -118,6 +118,8 @@ interface IStakingPool {
         uint64 lastReportTimestamp;
         bool depositsPaused;
         bool reportsPaused;
+        /// True while a report that broke a sanity bound waits (deposits and finalization stop).
+        bool isReportHeld;
     }
 
     /// @notice Oracle report for one frame. Consensus-layer values are taken at `refSlot`.
@@ -141,6 +143,9 @@ interface IStakingPool {
         uint256[] invalidValidatorIds;
         /// Validators that are fully withdrawn (balance swept to the pool).
         uint256[] exitedValidatorIds;
+        /// ExitRequested validators still active `EXIT_REQUEST_TIMEOUT` after the request: the
+        /// beacon chain dropped it. They return to Staked so they can be picked again.
+        uint256[] droppedExitValidatorIds;
         /// Finalize pending requests up to and including this id (0 = finalize none).
         uint256 finalizeUpToRequestId;
     }
@@ -153,9 +158,7 @@ interface IStakingPool {
     event Deposited(address indexed account, uint256 assets, uint256 shares);
 
     /// @notice A withdrawal request was created; `shares` moved into escrow.
-    event WithdrawalRequested(
-        uint256 indexed requestId, address indexed owner, uint256 shares, uint256 maxAssets
-    );
+    event WithdrawalRequested(uint256 indexed requestId, address indexed owner, uint256 shares, uint256 maxAssets);
 
     /// @notice A pending request was finalized: its shares were burned and `assets` reserved.
     event WithdrawalFinalized(uint256 indexed requestId, address indexed owner, uint256 assets);
@@ -172,14 +175,29 @@ interface IStakingPool {
     ///        (slashing, penalties). Excludes user deposits and withdrawals.
     /// @param commissionShares Shares minted to the commission recipient (0 on losses or below
     ///        the high-water mark).
+    /// @param deferredElWei Part of `elReceivedWei` left unaccounted so that `rewards` stays
+    ///        within the rise bound; a later report recognises it.
     event ReportApplied(
         uint64 indexed refSlot,
         uint64 clBalanceGwei,
         int256 rewards,
         uint256 commissionShares,
+        uint256 deferredElWei,
         uint256 totalAssets,
         uint256 totalShares
     );
+
+    /// @notice A report broke the rise or loss bound and was held instead of applied.
+    /// @param reportHash keccak256(abi.encode(report)); `confirmHeldReport` must match it.
+    /// @param reason keccak256("MAX_RISE") or keccak256("MAX_LOSS").
+    event ReportHeld(uint64 indexed refSlot, bytes32 reportHash, bytes32 reason, uint256 value, uint256 limit);
+
+    /// @notice A held report was applied: confirmed by the guardian or owner, or a loss
+    ///         confirmed by a later report.
+    event HeldReportConfirmed(uint64 indexed refSlot, address indexed by);
+
+    /// @notice A held report was discarded by the guardian or owner.
+    event HeldReportRejected(uint64 indexed refSlot, address indexed by);
 
     // ---------------------------------------------------------------------------------------
     // Events: validators
@@ -193,26 +211,24 @@ interface IStakingPool {
 
     /// @notice CMU was sent to the deposit contract for a key. `isPredeposit` is true for the
     ///         first 1 CMU deposit.
-    event ValidatorDeposited(
-        uint256 indexed validatorId, bytes pubkey, uint64 amountGwei, bool isPredeposit
-    );
+    event ValidatorDeposited(uint256 indexed validatorId, bytes pubkey, uint64 amountGwei, bool isPredeposit);
 
     /// @notice The oracle confirmed the key's beacon withdrawal credentials point to this pool.
     event ValidatorConfirmed(uint256 indexed validatorId, bytes pubkey);
 
     /// @notice A full exit was requested through EIP-7002.
     /// @param isForced True when triggered permissionlessly by the withdrawal-queue rule.
-    event ValidatorExitRequested(
-        uint256 indexed validatorId, bytes pubkey, bool isForced, uint256 feePaid
-    );
+    event ValidatorExitRequested(uint256 indexed validatorId, bytes pubkey, bool isForced, uint256 feePaid);
 
     /// @notice A partial withdrawal was requested through EIP-7002 (0x02 validators only).
-    event PartialWithdrawalRequested(
-        uint256 indexed validatorId, bytes pubkey, uint64 amountGwei, uint256 feePaid
-    );
+    event PartialWithdrawalRequested(uint256 indexed validatorId, bytes pubkey, uint64 amountGwei, uint256 feePaid);
 
     /// @notice The oracle reported the validator as fully withdrawn.
     event ValidatorExited(uint256 indexed validatorId, bytes pubkey);
+
+    /// @notice The oracle reported that the beacon chain dropped an exit request; the validator
+    ///         is Staked again.
+    event ValidatorExitDropped(uint256 indexed validatorId, bytes pubkey);
 
     // ---------------------------------------------------------------------------------------
     // Events: governance
@@ -235,7 +251,9 @@ interface IStakingPool {
     event RoleChanged(bytes32 indexed role, address indexed oldAccount, address indexed newAccount);
 
     /// @notice A numeric parameter changed. `parameter` is keccak256 of its name, for example
-    ///         "MIN_DEPOSIT", "BUFFER_TARGET_BPS" or "VETTED_KEY_LIMIT".
+    ///         "MIN_DEPOSIT", "BUFFER_TARGET_BPS", "VETTED_KEY_LIMIT", "MAX_REWARD_APR_BPS",
+    ///         "MAX_LOSS_BPS", "MAX_REPORT_GAP", "LOSS_CONFIRM_SLOTS", "FORCED_EXIT_DELAY",
+    ///         "MIN_EXIT_AGE" or "EXIT_REQUEST_TIMEOUT".
     event ParameterChanged(bytes32 indexed parameter, uint256 oldValue, uint256 newValue);
 
     /// @notice Deposits and staking were paused or unpaused.
@@ -258,6 +276,14 @@ interface IStakingPool {
     error DepositTooSmall(uint256 amount, uint256 minimum);
     /// @notice Deposits and staking are paused.
     error DepositsPaused();
+    /// @notice A held report blocks deposits and finalization until it is resolved.
+    error ReportIsHeld(uint64 refSlot);
+    /// @notice No report is held.
+    error NoHeldReport();
+    /// @notice The report passed to `confirmHeldReport` is not the held one.
+    error HeldReportMismatch(bytes32 heldHash, bytes32 givenHash);
+    /// @notice The deposit would mint zero shares.
+    error ZeroShares();
     /// @notice Oracle reports are paused.
     error ReportsPaused();
     /// @notice The account holds fewer free shares than requested.
@@ -268,7 +294,7 @@ interface IStakingPool {
     error NotRequestOwner(uint256 requestId, address caller);
     /// @notice The request is not in the status the call needs.
     error InvalidRequestStatus(uint256 requestId, WithdrawalStatus status);
-    /// @notice Sending CMU to the request owner failed.
+    /// @notice Sending CMU (a claim payout or a fee refund) failed.
     error TransferFailed(address recipient, uint256 amount);
     /// @notice A commission above the hard cap.
     error CommissionAboveCap(uint16 bps, uint16 cap);
@@ -290,12 +316,14 @@ interface IStakingPool {
     error InsufficientBuffer(uint256 available, uint256 needed);
     /// @notice The report's refSlot is not newer than the last applied report.
     error StaleReport(uint64 refSlot, uint64 lastRefSlot);
-    /// @notice A report value failed a sanity bound. `check` names the bound, for example
-    ///         keccak256("MAX_REWARD_BPS"), keccak256("MAX_LOSS_BPS") or
-    ///         keccak256("EL_RECEIVED").
+    /// @notice A report failed a structural check and was rejected. `check` names it, for
+    ///         example keccak256("REF_SLOT_IN_FUTURE"), keccak256("PROCESSED_DEPOSITS") or
+    ///         keccak256("EL_RECEIVED"). Rise and loss bounds hold a report instead.
     error ReportOutOfBounds(bytes32 check, uint256 value, uint256 limit);
-    /// @notice The EIP-7002 fee is above the caller's limit or above msg.value.
-    error ExitFeeTooHigh(uint256 fee, uint256 available);
+    /// @notice The current EIP-7002 fee is above the caller's `maxFeePerRequest`.
+    error ExitFeeAboveLimit(uint256 fee, uint256 maxFee);
+    /// @notice msg.value does not cover the EIP-7002 fees; pool funds never pay them.
+    error InsufficientFeeValue(uint256 required, uint256 sent);
     /// @notice The call to the EIP-7002 withdrawal request contract failed.
     error ExitRequestFailed(uint256 validatorId);
     /// @notice Forced exits are not allowed yet: the queue is short or still young enough.
@@ -308,15 +336,16 @@ interface IStakingPool {
     // ---------------------------------------------------------------------------------------
 
     /// @notice Deposits msg.value CMU and mints shares to the caller at the current share price.
-    /// @dev Works while reports are paused; reverts while deposits are paused. The share price
-    ///      only moves at reports, so a deposit always gets the fair price of its block.
+    /// @dev Works while reports are paused; reverts while deposits are paused or a report is
+    ///      held. The share price only moves at reports, so a deposit always gets the fair price
+    ///      of its block. Shares round down; reverts with ZeroShares if none would be minted.
     /// @return shares Shares minted.
     function deposit() external payable returns (uint256 shares);
 
     /// @notice Moves `shares` from the caller into escrow and opens a withdrawal request. The
     ///         request stops earning rewards now and keeps bearing losses until finalization:
     ///         its final value is min(value now, value at finalization).
-    /// @dev Never paused.
+    /// @dev Never paused. `maxAssets` rounds down; reverts with ZeroAmount if it is zero.
     /// @return requestId Id of the new request.
     function requestWithdraw(uint256 shares) external returns (uint256 requestId);
 
@@ -348,18 +377,16 @@ interface IStakingPool {
     function stake(uint256[] calldata validatorIds) external;
 
     /// @notice Requests full exits through EIP-7002. Operator or owner. msg.value pays the
-    ///         request fees; the rest is refunded. ExitRequested validators may be requested again
-    ///         (the beacon chain drops requests it cannot apply without reverting here).
+    ///         request fees (never pool funds); the rest is refunded. ExitRequested validators may
+    ///         be requested again (the beacon chain drops requests it cannot apply without
+    ///         reverting here).
     /// @param maxFeePerRequest Highest fee per request the caller accepts.
-    function requestValidatorExits(uint256[] calldata validatorIds, uint256 maxFeePerRequest)
-        external
-        payable;
+    function requestValidatorExits(uint256[] calldata validatorIds, uint256 maxFeePerRequest) external payable;
 
     /// @notice Requests a partial withdrawal of `amountGwei` above the 32 CMU activation balance
-    ///         through EIP-7002 (0x02 validators only). msg.value pays the fee.
-    function requestPartialWithdrawal(uint256 validatorId, uint64 amountGwei, uint256 maxFee)
-        external
-        payable;
+    ///         through EIP-7002 (0x02 validators only). Operator or owner. msg.value pays the fee
+    ///         (never pool funds); the rest is refunded.
+    function requestPartialWithdrawal(uint256 validatorId, uint64 amountGwei, uint256 maxFee) external payable;
 
     /// @notice Proposes a new commission. A decrease applies at once; an increase applies after
     ///         `commissionTimelock()` via `applyCommission`.
@@ -374,9 +401,12 @@ interface IStakingPool {
 
     /// @notice Requests full exits through EIP-7002 when the oldest pending withdrawal request is
     ///         older than `forcedExitDelay()` and buffer plus exits already in flight cannot cover
-    ///         the queue. The pool picks the Staked validators with the lowest ids; at most
-    ///         `maxValidators`. msg.value pays the fees; the rest is refunded.
+    ///         the queue. The pool picks the Staked validators with the lowest ids that were staked
+    ///         at least `MIN_EXIT_AGE` ago; at most `min(maxValidators, forcedExitCount())`.
+    ///         msg.value pays the fees, never pool funds; the rest is refunded. Not reimbursed.
     /// @dev Lets users get their CMU back without trusting the operator to exit validators.
+    ///      Validators already exiting count against the shortfall, so repeated calls cannot exit
+    ///      more than the queue needs.
     function triggerForcedExits(uint256 maxValidators, uint256 maxFeePerRequest) external payable;
 
     // ---------------------------------------------------------------------------------------
@@ -386,7 +416,18 @@ interface IStakingPool {
     /// @notice Applies a report: updates accounting, mints commission, records validator status
     ///         changes and finalizes withdrawal requests up to `finalizeUpToRequestId` while
     ///         liquidity allows.
+    ///         A report whose net change breaks the rise bound first defers part of
+    ///         `elReceivedWei`; if it still breaks the rise bound, or breaks the loss bound, it is
+    ///         held instead (ReportHeld). A held loss is applied when a later report, at least
+    ///         `LOSS_CONFIRM_SLOTS` after the first held refSlot, also breaks the loss bound.
     function submitReport(OracleReport calldata report) external;
+
+    /// @notice Applies the held report, skipping the rise and loss bounds. Guardian or owner.
+    /// @param report Must hash to the held report hash.
+    function confirmHeldReport(OracleReport calldata report) external;
+
+    /// @notice Discards the held report. Guardian or owner.
+    function rejectHeldReport() external;
 
     // ---------------------------------------------------------------------------------------
     // Guardian and owner
@@ -451,10 +492,7 @@ interface IStakingPool {
     // ---------------------------------------------------------------------------------------
 
     /// @notice One withdrawal request.
-    function getWithdrawalRequest(uint256 requestId)
-        external
-        view
-        returns (WithdrawalRequest memory);
+    function getWithdrawalRequest(uint256 requestId) external view returns (WithdrawalRequest memory);
 
     /// @notice Request ids of `account`, newest first, paginated.
     function withdrawalRequestIdsOf(address account, uint256 offset, uint256 limit)
@@ -479,6 +517,29 @@ interface IStakingPool {
     ///         in seconds.
     function forcedExitDelay() external view returns (uint64);
 
+    /// @notice Validators `triggerForcedExits` would exit now (0 if not allowed).
+    function forcedExitCount() external view returns (uint256);
+
+    /// @notice Current EIP-7002 fee per request, in wei, read from the system contract.
+    function exitRequestFee() external view returns (uint256);
+
+    // ---------------------------------------------------------------------------------------
+    // Views: oracle and share-price guards
+    // ---------------------------------------------------------------------------------------
+
+    /// @notice The held report, if any (`reportHash` 0 if none). `firstHeldRefSlot` starts the
+    ///         loss confirmation window.
+    function heldReport()
+        external
+        view
+        returns (bytes32 reportHash, uint64 refSlot, uint64 firstHeldRefSlot, bytes32 reason);
+
+    /// @notice Shares minted at creation to an unspendable address (inflation guard).
+    function deadShares() external view returns (uint256);
+
+    /// @notice Virtual shares added to totalShares in share math (inflation guard).
+    function virtualShares() external view returns (uint256);
+
     // ---------------------------------------------------------------------------------------
     // Views: validators
     // ---------------------------------------------------------------------------------------
@@ -496,10 +557,7 @@ interface IStakingPool {
     function getValidator(uint256 validatorId) external view returns (Validator memory);
 
     /// @notice Validators by id range, paginated.
-    function getValidators(uint256 offset, uint256 limit)
-        external
-        view
-        returns (Validator[] memory validators);
+    function getValidators(uint256 offset, uint256 limit) external view returns (Validator[] memory validators);
 
     // ---------------------------------------------------------------------------------------
     // Views: governance
