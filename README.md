@@ -4,8 +4,10 @@ Smart contracts for the CointMU proof-of-stake network. The first one is the nat
 pool: users delegate CMU to a pool run by an operator, and the pool owns its validators'
 withdrawal credentials.
 
-**Status: design only.** This repo holds specs and Solidity interfaces. Nothing is implemented
-or deployed yet.
+> [!WARNING]
+> **Unaudited. Not deployed. Not for production.** This repo holds a design spec and Solidity
+> interfaces only. Nothing here has been implemented, audited or deployed to any network. Do not
+> send funds to any address that claims to be a CointMU staking pool built from this repo.
 
 ## Layout
 
@@ -27,6 +29,12 @@ forge build
 |---|---|---|
 | `solc_version` | `0.8.39` | Latest stable release (2026-11-19). Fusaka support landed in 0.8.31. |
 | `evm_version` | `osaka` | The CointMU PoS devnet (chain 19129) runs Fulu/Osaka (Fusaka) from genesis. |
+
+## Security
+
+Please do not report vulnerabilities in public issues. Use GitHub private vulnerability
+reporting: [Report a vulnerability](https://github.com/Cointmu-ORG/CointMU-Contracts/security/advisories/new)
+(Security tab → "Report a vulnerability"). See [SECURITY.md](SECURITY.md).
 
 ## License
 
