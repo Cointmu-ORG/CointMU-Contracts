@@ -82,7 +82,7 @@ withdrawal credentials of every validator the pool funds.
 | Guardian | 2-of-3 maintainers multisig, no timelock (D4, D17) | `pauseDeposits`, `pauseReports`; confirm or reject a held report (5.5, D17); cancel queued timelock operations (canceller role) | Unpause, move funds, change parameters |
 | Operator | One per pool, chosen at creation | Add or remove keys, pre-deposit, stake, request exits and partial withdrawals, propose commission | Move CMU anywhere but the deposit contract; raise commission without the timelock or above the cap |
 | Oracle | 3-of-5 committee contract, members independent of the operators (devnet: one EOA), D3 | `submitReport` within bounds | Move CMU; skip the bounds |
-| Commission recipient | The commission splitter (D9, section 9.1) | Receives commission as shares, redeems them through the queue like any user, splits the CMU | Anything else |
+| Commission recipient | The commission splitter (D9, section 9.1) | Receives commission as shares, attributes them per report to the operator and treasury of that moment, redeems each payee's shares through the queue like any user | Anything else |
 | Anyone | | `deposit`, `requestWithdraw`, `claim` (own tickets), `applyCommission`, `triggerForcedExits` when eligible | |
 
 Roles are single addresses (`owner()`, `operator()`, `oracle()`, `guardian()`). The oracle
@@ -248,6 +248,7 @@ sequenceDiagram
     end
     P->>P: apply clBalance, processedDeposits, accountedBalance += recognised elReceived
     P->>P: mint commission shares if rewards push price above the high-water mark
+    P->>P: if minted: splitter.onCommissionMinted(operator, shares) (9.1)
     P->>P: validator status updates (confirmed / invalid / exited)
     P->>P: finalize tickets <= finalizeUpToRequestId while buffer covers them
     P-->>O: emit ReportApplied(...), ValidatorConfirmed/Exited, WithdrawalFinalized...
@@ -585,38 +586,69 @@ the fee is shared between node operators and the DAO treasury). Interface:
 | Deployment | One splitter for all pools, deployed before the first pool. `createPool` passes its address as `commissionRecipient` |
 | Split | `operatorShareBps()` to the pool's operator, the rest to `treasury()`. Starts at 5000: **50 % operator, 50 % team treasury** |
 | Owner | The governance `TimelockController`. `setOperatorShareBps` and `setTreasury` wait for the timelock delay |
-| Operator payee | `pool.operator()` at split time, so a replaced operator stops earning from the next split |
+| Attribution | **Per report.** The operator, ratio and treasury in effect when a report mints the commission decide who owns it, for good |
 
-Shares are not transferable in v1 (D6), so the splitter cannot hand shares on. It redeems them
-like any user:
+**Earned commission is never changed by a later change.** When a report mints commission shares
+to the splitter, the pool calls `onCommissionMinted(operator(), shares)` in the same
+transaction. The splitter reads its current ratio and treasury and records the shares at once:
+`shares × operatorShareBps / 10 000` (rounded down) to that operator, the rest to that treasury
+(`CommissionAttributed`). From then on they are that payee's shares:
+
+- A replaced operator keeps everything attributed while they were the operator, and the new
+  operator gets nothing of it.
+- A new ratio or treasury applies only to commission minted after the change.
+- Until redeemed, each payee's shares earn rewards and bear losses like any other shares, so
+  each payee carries the result of its own shares only.
+
+The amounts are recorded in **shares**, not CMU: the commission only becomes CMU when it is
+redeemed through the queue, days later, and its value moves in between. Recording a CMU amount
+at mint time would promise CMU the shares might not be worth after a loss.
+
+Option chosen: **(a) attribute per report**, not **(b) settle first** (settle all pending
+commission with the old values inside every change):
+
+| | (a) Per report (chosen) | (b) Settle first |
+|---|---|---|
+| Hooks | One: pool → splitter at each report that mints commission | Two: the pool's operator change must call the splitter, and the splitter's setters must settle |
+| Ratio or treasury change | Nothing to do | Settle every pool in the governance transaction: a loop whose gas grows with the pool count, and one failing pool blocks the change |
+| Unattributed commission | Never exists | Exists between changes; correctness depends on no change path forgetting to settle |
+| Cost | Fixed, a few storage writes per report | Per change, proportional to the pools |
+
+Shares are not transferable in v1 (D6), so the splitter cannot hand shares on. It redeems each
+payee's shares like any user:
 
 ```mermaid
 sequenceDiagram
     actor A as Anyone
     participant S as CommissionSplitter
     participant P as StakingPool
-    P->>S: commission shares minted at each report
-    A->>S: requestRedeem(pool)
-    S->>P: requestWithdraw(all free shares of S)
+    P->>S: report mints commission shares to S
+    P->>S: onCommissionMinted(operator, shares)
+    S->>S: attribute: operator shares × bps / 10 000, treasury the rest
+    A->>S: requestRedeem(pool, payee)
+    S->>P: requestWithdraw(shares attributed to payee)
     Note over P: ticket finalizes like any other (section 6)
-    A->>S: claimAndSplit(pool, requestId)
+    A->>S: claimRedeem(pool, requestId)
     S->>P: claim(requestId)
     P->>S: assets
-    S->>S: credit operator assets × share / 10 000, treasury the rest
+    S->>S: credit all assets to the request's payee
     A->>S: release(payee)
     S->>S: send the credited CMU to the payee, never to the caller
 ```
 
 Rules:
 
-- The splitter accepts only pools of the registry (`UnknownPool`).
-- Anyone can call `requestRedeem`, `claimAndSplit` and `release`. Each one can only move CMU along
+- The splitter accepts only pools of the registry (`UnknownPool`), as callers of
+  `onCommissionMinted` and as arguments.
+- `onCommissionMinted` only writes storage (its only call is `registry.isPool`), so it cannot
+  revert for a registry pool. A revert there would block the pool's reports (12.5).
+- Anyone can call `requestRedeem`, `claimRedeem` and `release`. Each one can only move CMU along
   the fixed path pool → splitter → payee, so open calls cost nothing but the caller's gas.
-- The operator's part rounds down; the treasury gets the remainder, so nothing is left behind.
+- The operator's part rounds down; the treasury gets the remainder, so no share is left
+  unattributed. Invariant: per pool, the shares attributed to all payees plus the shares in the
+  splitter's open requests equal the splitter's shares in that pool.
 - Payees **pull** with `release`. A payee that cannot receive CMU blocks only its own payout, never
   the other payee's.
-- A new ratio applies to splits after the change, not to CMU already credited.
-- Until redeemed, commission shares earn rewards and bear losses like any other shares.
 
 ## 10. Validator registration
 
@@ -732,6 +764,7 @@ requests, claims and exits stay open in every case.
 | Fee refund in exit functions | `msg.sender` | Same lock; refund last |
 | Beacon deposit | Deposit contract (system, fixed address) | Fixed address, value from the buffer accounting |
 | Exit / partial request | EIP-7002 contract (system, fixed address) | Exact fee, failed call reverts (`ExitRequestFailed`) |
+| `onCommissionMinted` in a report | The commission splitter (`commissionRecipient`, set by the timelocked owner) | Called after the shares are minted; the splitter only writes its own storage and cannot call back into the pool (9.1) |
 
 All state-changing externals share one lock. Views read no external contracts except the
 registry's `getPools`, which only calls registry pools.
@@ -793,8 +826,11 @@ keep working.
 | Guardian | Confirm a fake held report together with a compromised oracle | Step change in price | Needs both to collude; owner replaces both | Collusion (D17) |
 | Guardian | Pause deposits or reports | Liveness only | Owner unpauses; withdrawals and exits are never paused | A report pause stalls finalization |
 | Owner / timelock | Malicious upgrade or parameter change | Total loss | Delay of at least the worst-case withdrawal time, guardian cancels, public announcement (12.3) | Users who cannot exit within the delay |
-| Owner / timelock | Change the splitter's ratio or treasury | Moves commission between operator and treasury; user CMU is not affected | Timelock delay; applies only to later splits (9.1) | None for users |
-| Anyone | Call the splitter's open functions | Redeem or split commission early | CMU only moves pool → splitter → payee; payees pull (9.1) | None known |
+| Owner / timelock | Change the splitter's ratio or treasury | Moves commission between operator and treasury; user CMU is not affected | Timelock delay; applies only to commission minted after the change, never to commission already earned (9.1) | None for users. A treasury replaced after a key leak keeps the shares attributed to it, so the treasury should be a multisig |
+| Owner / timelock | Replace an operator to redirect commission they already earned | The old operator loses earned commission | Commission is attributed per report to the operator of that report; a replacement only affects later reports (9.1) | An operator replaced for misconduct also keeps what it earned before (no clawback) |
+| Owner / timelock | Point `commissionRecipient` at a contract whose `onCommissionMinted` reverts | Reports that mint commission revert; finalization stalls | Timelock delay; the splitter's hook only writes storage (9.1) | Stall until the owner sets a working recipient (timelock delay) |
+| Anyone | Call the splitter's open functions | Redeem commission early, or for another payee | CMU only moves pool → splitter → the payee the shares are attributed to; payees pull (9.1) | None known |
+| Anyone | Call `onCommissionMinted` directly | Attribute shares the splitter never received | Only registry pools may call (`UnknownPool`) | None known |
 | Beacon chain | Slashing, penalties | Loss | Shared pro rata; no commission below the high-water mark; 32 CMU per validator | Inherent to staking |
 
 ## 13. App read model (Delegate screens)
@@ -936,7 +972,8 @@ withdraw to test account 0, not to a pool.
    - report bounds, deferral and held reports;
    - FIFO finalization;
    - forced exits and fee refunds;
-   - commission split, rounding and release;
+   - commission attribution per report, rounding, redeem and release; a change of operator,
+     ratio or treasury leaves commission already attributed unchanged;
    - reentrancy;
    - upgrade storage layout.
 3. Release CI for the ABI package (section 14).
