@@ -1,0 +1,13 @@
+version: 2
+updates:
+  # No npm entry yet: the repo has no package.json. Add one with the ABI package (D11).
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      # CodeQL refuses to run when init and analyze are on different versions,
+      # so they have to be bumped in the same PR.
+      # One PR for all actions, which also keeps them together.
+      actions:
+        patterns: ["*"]

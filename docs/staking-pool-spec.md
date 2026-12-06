@@ -857,7 +857,7 @@ fraction as the shares it escrows.
 ## 14. ABI distribution
 
 The public repos (CointMU-App, CointMU-MobileApp, CointMU-CLI, all npm projects) need the ABI
-without access to this private repo.
+without building this repo.
 
 1. **Source of truth:** `src/interfaces/*.sol` here.
 2. **Release:** a tag `vX.Y.Z` on `main` runs CI. CI builds with the pinned compiler and writes:
@@ -873,15 +873,19 @@ without access to this private repo.
    - **Prerequisite:** the scope `@cointmu` needs an npm organization named `cointmu`. The
      maintainers must create it on npmjs.com before the first release, and give release CI a
      publish token scoped to that package.
-   - The same files are attached to the private repo's GitHub Release, for the internal record.
+   - The same files are attached to this repo's GitHub Release, for the record.
+   - **Secrets:** the npm publish token is the only CI secret. Only the release workflow gets
+     it, through a protected `release` environment limited to `main` and tags `v*`. Pull
+     request workflows (forks included) get no secrets and a read-only token; no workflow uses
+     `pull_request_target`.
 4. **Consume:** each public repo pins an exact version (`"x.y.z"`, no range) and imports the
    JSON. Upgrades arrive as normal dependency-update PRs.
 5. **Versioning:** removing or changing a function, event, error or struct field is **major**.
    Adding is **minor**. Docs only is **patch**.
 
 Publishing the ABI reveals nothing secret: function selectors and event topics are visible on-chain
-from the first transaction anyway. The full source follows at deployment under the MIT
-license, verified on the explorer once the explorer supports it (D12).
+from the first transaction anyway. The source itself is public in this repo under the MIT
+license; explorer verification follows at deployment, once the explorer supports it (D12).
 
 Rejected alternatives:
 
@@ -907,7 +911,7 @@ Decided by the maintainers on **2026-12-06**.
 | D9 | Commission recipient | A splitter contract, like ETH pooled staking (for example Lido): 50 % operator, 50 % team treasury. The ratio is an owner parameter, so it changes only through the timelock (section 9.1, `ICommissionSplitter`) | Operators and the treasury both earn from the pool; one contract for all pools |
 | D10 | Execution-layer fee recipient | Operators set the pool address as fee recipient; the oracle flags blocks that pay elsewhere | Fees go to the pool only if the operator configures it; not enforceable on-chain |
 | D11 | ABI package name | `@cointmu/contracts-abi` on npm. The maintainers must create the npm organization `cointmu` first | Section 14 |
-| D12 | License and source verification | MIT. Source published at deployment, verified on the explorer once the explorer supports it. The repo keeps `UNLICENSED` until then (README) | Public source helps users trust the pool |
+| D12 | License and source verification | **Decided 2026-12-06: MIT**, applied now (`LICENSE`, SPDX `MIT`; the repo is public). Explorer verification at deployment, once the explorer supports it | Public source helps users trust the pool |
 | D13 | Report frame, bounds and exit timings | Keep the values below for now. **To revisit after the rehearsal** (section 18). Frame 225 epochs; `MAX_REWARD_APR_BPS` 1500; `MAX_REPORT_GAP` 7 days; `MAX_LOSS_BPS` 500; `LOSS_CONFIRM_SLOTS` 2 frames; `BUFFER_TARGET_BPS` 500; `forcedExitDelay` 3 days (devnet 1 h); `MIN_EXIT_AGE` activation + 256 epochs; `EXIT_REQUEST_TIMEOUT` 1 frame after the expected exit epoch; `seedAssets` 1 CMU; `virtualShares` 10**3 | Tighter bounds are safer against the oracle but hold more real events |
 | D14 | High-water mark for commission | Yes | Operator does not earn commission on recovering its own losses |
 | D15 | Proofs against beacon roots (EIP-4788) | v1: oracle plus bounds. v1.1: credential and slashed/exit proofs. Optimistic balance challenges are decided after v1 | Section 5.7: less trust, against gas, fork maintenance and prover infrastructure |
@@ -942,8 +946,8 @@ release binary (its sha256 matches the release digest).
 
 ## 17. Devnet facts (read-only checks, 2026-12-05)
 
-Read from `http://10.64.24.151:8586` (`eth_getCode`, `eth_call`) and
-`http://10.64.24.151:8587/eth/v1/config/spec`. Nothing was written.
+Read from the devnet host: its execution-layer JSON-RPC (`eth_getCode`, `eth_call`) and its
+beacon API (`/eth/v1/config/spec`). Nothing was written.
 
 | Item | Value |
 |---|---|
@@ -980,5 +984,5 @@ withdraw to test account 0, not to a pool.
 4. **Rehearsal:** deploy to the devnet with a single-EOA oracle and the 1 h devnet timelocks; run
    the full deposit → stake → report → exit → claim cycle, and a commission split.
 5. Revisit the D13 bound and timing values with what the rehearsal shows.
-6. At deployment: add the MIT `LICENSE`, switch the SPDX lines to `MIT`, publish the source, and
-   verify it on the explorer once the explorer supports it (D12).
+6. At deployment: verify the source on the explorer once the explorer supports it (D12). The
+   MIT `LICENSE` and SPDX headers are already in place.
