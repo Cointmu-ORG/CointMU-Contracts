@@ -44,7 +44,7 @@ jobs:
       - name: Check compiler and EVM version of the artifacts
         run: |
           set -euo pipefail
-          for artifact in out/IStakingPool.sol/IStakingPool.json out/IStakingPoolRegistry.sol/IStakingPoolRegistry.json; do
+          for artifact in out/IStakingPool.sol/IStakingPool.json out/IStakingPoolRegistry.sol/IStakingPoolRegistry.json out/ICommissionSplitter.sol/ICommissionSplitter.json; do
             solc=$(jq -r '.metadata.compiler.version' "$artifact")
             evm=$(jq -r '.metadata.settings.evmVersion' "$artifact")
             echo "$artifact: solc $solc, evm $evm"
