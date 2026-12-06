@@ -842,8 +842,8 @@ release binary (its sha256 matches the release digest).
 
 ## 17. Devnet facts (read-only checks, 2026-12-05)
 
-Read from `http://10.64.24.151:8586` (`eth_getCode`, `eth_call`) and
-`http://10.64.24.151:8587/eth/v1/config/spec`. Nothing was written.
+Read from the devnet host: its execution-layer JSON-RPC (`eth_getCode`, `eth_call`) and its
+beacon API (`/eth/v1/config/spec`). Nothing was written.
 
 | Item | Value |
 |---|---|
