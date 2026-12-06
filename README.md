@@ -30,5 +30,9 @@ forge build
 
 ## License
 
-No license chosen yet. Until one is, all rights are reserved and Solidity files use
-`SPDX-License-Identifier: UNLICENSED`.
+The maintainers chose MIT (decision D12, 2026-12-06). It takes effect at deployment: the source
+is published then, and verified on the CointMU explorer once the explorer supports it.
+
+Until deployment, this repo stays private, all rights are reserved, and Solidity files keep
+`SPDX-License-Identifier: UNLICENSED`. At deployment, add a `LICENSE` file and switch the
+SPDX lines to `MIT`.

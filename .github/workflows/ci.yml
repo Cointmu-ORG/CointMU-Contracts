@@ -44,7 +44,12 @@ jobs:
       - name: Check compiler and EVM version of the artifacts
         run: |
           set -euo pipefail
-          for artifact in out/IStakingPool.sol/IStakingPool.json out/IStakingPoolRegistry.sol/IStakingPoolRegistry.json; do
+          # One artifact per interface file, so a new interface (ICommissionSplitter included)
+          # cannot be left out of the check.
+          for source in src/interfaces/*.sol; do
+            name=$(basename "$source" .sol)
+            artifact="out/$name.sol/$name.json"
+            [[ -f "$artifact" ]] || { echo "::error::no artifact for $source"; exit 1; }
             solc=$(jq -r '.metadata.compiler.version' "$artifact")
             evm=$(jq -r '.metadata.settings.evmVersion' "$artifact")
             echo "$artifact: solc $solc, evm $evm"
