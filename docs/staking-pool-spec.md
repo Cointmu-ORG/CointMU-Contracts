@@ -764,7 +764,7 @@ fraction as the shares it escrows.
 ## 14. ABI distribution
 
 The public repos (CointMU-App, CointMU-MobileApp, CointMU-CLI, all npm projects) need the ABI
-without access to this private repo.
+without building this repo.
 
 1. **Source of truth:** `src/interfaces/*.sol` here.
 2. **Release:** a tag `vX.Y.Z` on `main` runs CI. CI builds with the pinned compiler and writes:
@@ -776,15 +776,15 @@ without access to this private repo.
 3. **Publish:**
    - A **public npm package** (name TBD, D11) with only those files: no Solidity source, no
      tests, no scripts.
-   - The same files are attached to the private repo's GitHub Release, for the internal record.
+   - The same files are attached to this repo's GitHub Release, for the record.
 4. **Consume:** each public repo pins an exact version (`"x.y.z"`, no range) and imports the
    JSON. Upgrades arrive as normal dependency-update PRs.
 5. **Versioning:** removing or changing a function, event, error or struct field is **major**.
    Adding is **minor**. Docs only is **patch**.
 
 Publishing the ABI reveals nothing secret: function selectors and event topics are visible on-chain
-from the first transaction anyway. Verifying the source on an explorer is a separate decision
-(D12).
+from the first transaction anyway. The source itself is public in this repo under the MIT
+license; explorer verification follows at deployment, once the explorer supports it (D12).
 
 Rejected alternatives:
 
@@ -808,7 +808,7 @@ Rejected alternatives:
 | D9 | Commission recipient | Operator address, set by the owner | Operator, treasury, or a splitter contract |
 | D10 | Execution-layer fee recipient | Operators set the pool address as fee recipient; the oracle flags blocks that pay elsewhere | Fees go to the pool only if the operator configures it; not enforceable on-chain |
 | D11 | ABI package name | Public npm package, name TBD | Section 14 |
-| D12 | License and source verification | `UNLICENSED` for now; no explorer verification decided | Public source helps users trust the pool |
+| D12 | License and source verification | **Decided 2026-12-06: MIT**, applied now (`LICENSE`, SPDX `MIT`; the repo is public). Explorer verification at deployment, once the explorer supports it | Public source helps users trust the pool |
 | D13 | Report frame, bounds and exit timings | Frame 225 epochs; `MAX_REWARD_APR_BPS` 1500; `MAX_REPORT_GAP` 7 days; `MAX_LOSS_BPS` 500; `LOSS_CONFIRM_SLOTS` 2 frames; `BUFFER_TARGET_BPS` 500; `forcedExitDelay` 3 days (devnet 1 h); `MIN_EXIT_AGE` activation + 256 epochs; `EXIT_REQUEST_TIMEOUT` 1 frame after the expected exit epoch; `seedAssets` 1 CMU; `virtualShares` 10**3 | Tighter bounds are safer against the oracle but hold more real events |
 | D14 | High-water mark for commission | Yes | Operator does not earn commission on recovering its own losses |
 | D15 | Proofs against beacon roots (EIP-4788) | v1.1: credential and slashed/exit proofs as a complement. Balances stay oracle-reported; optimistic balance challenges are decided after v1 | Section 5.7: less trust, against gas, fork maintenance and prover infrastructure |

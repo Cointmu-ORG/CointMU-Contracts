@@ -30,5 +30,5 @@ forge build
 
 ## License
 
-No license chosen yet. Until one is, all rights are reserved and Solidity files use
-`SPDX-License-Identifier: UNLICENSED`.
+[MIT](LICENSE) (decision D12, 2026-12-06). Every Solidity file carries
+`SPDX-License-Identifier: MIT`.
