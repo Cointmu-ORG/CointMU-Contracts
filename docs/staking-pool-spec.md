@@ -777,6 +777,10 @@ without building this repo.
    - A **public npm package** (name TBD, D11) with only those files: no Solidity source, no
      tests, no scripts.
    - The same files are attached to this repo's GitHub Release, for the record.
+   - **Secrets:** the npm publish token is the only CI secret. Only the release workflow gets
+     it, through a protected `release` environment limited to `main` and tags `v*`. Pull
+     request workflows (forks included) get no secrets and a read-only token; no workflow uses
+     `pull_request_target`.
 4. **Consume:** each public repo pins an exact version (`"x.y.z"`, no range) and imports the
    JSON. Upgrades arrive as normal dependency-update PRs.
 5. **Versioning:** removing or changing a function, event, error or struct field is **major**.

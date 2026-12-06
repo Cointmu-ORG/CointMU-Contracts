@@ -1,12 +1,15 @@
 name: CI
 
+# Untrusted code from fork PRs runs here, so: `pull_request` only (never `pull_request_target`),
+# no secrets, and a read-only token. Secrets belong only in a release workflow limited to `main`
+# and `v*` tags (spec section 14).
 on:
   pull_request:
   push:
     branches: [main]
 
-permissions:
-  contents: read
+# Nothing by default; each job asks for what it needs.
+permissions: {}
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -23,6 +26,8 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -34,6 +39,14 @@ jobs:
 
       - name: Show versions
         run: forge --version
+
+      - name: Check the license header of every Solidity file
+        run: |
+          set -euo pipefail
+          for file in $(git ls-files '*.sol'); do
+            head -n 1 "$file" | grep -qx '// SPDX-License-Identifier: MIT' \
+              || { echo "::error file=$file::first line must be // SPDX-License-Identifier: MIT"; exit 1; }
+          done
 
       - name: Format check
         run: forge fmt --check
