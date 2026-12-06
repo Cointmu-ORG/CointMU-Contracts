@@ -8,7 +8,7 @@ pragma solidity ^0.8.31;
 ///         the validator balances reported by the oracle, never from events.
 /// @dev Design spec: docs/staking-pool-spec.md. Units: `assets` are in wei, consensus-layer
 ///      amounts (`...Gwei`) are in gwei. Validator ids are indexes into this pool's key list,
-///      not beacon-chain validator indexes. Shares are not transferable in v1 (open decision D6).
+///      not beacon-chain validator indexes. Shares are not transferable in v1 (decision D6).
 interface IStakingPool {
     // ---------------------------------------------------------------------------------------
     // Types
@@ -578,7 +578,7 @@ interface IStakingPool {
     /// @notice Pending commission change; (0, 0) if none.
     function pendingCommission() external view returns (uint16 bps, uint64 eta);
 
-    /// @notice Receiver of commission shares.
+    /// @notice Receiver of commission shares: the commission splitter (ICommissionSplitter, D9).
     function commissionRecipient() external view returns (address);
 
     /// @notice Share price below which no commission is charged, in wei per 1e18 shares.
