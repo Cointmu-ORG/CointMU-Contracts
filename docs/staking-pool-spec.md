@@ -3,18 +3,19 @@
 | | |
 |---|---|
 | Status | **Design only.** No implementation, no deployment. |
-| Date | 2026-12-05 |
-| Interfaces | [`src/interfaces/IStakingPool.sol`](../src/interfaces/IStakingPool.sol), [`src/interfaces/IStakingPoolRegistry.sol`](../src/interfaces/IStakingPoolRegistry.sol) |
+| Date | 2026-12-05; decisions 2026-12-06 |
+| Interfaces | [`src/interfaces/IStakingPool.sol`](../src/interfaces/IStakingPool.sol), [`src/interfaces/IStakingPoolRegistry.sol`](../src/interfaces/IStakingPoolRegistry.sol), [`src/interfaces/ICommissionSplitter.sol`](../src/interfaces/ICommissionSplitter.sol) |
 | Compiler | solc `0.8.39`, `evm_version = "osaka"` (see [Compiler](#16-compiler-and-evm-version)) |
 | Test chain | CointMU PoS devnet, chain `19129`, Fulu/Osaka (Fusaka) from genesis |
-| Decisions for Rizki | [Section 15](#15-open-decisions) (D1 to D17) |
+| Decisions | [Section 15](#15-decisions) (D1 to D17), decided by the maintainers on 2026-12-06 |
 
 ## 1. Summary
 
 Users deposit native CMU into a pool and receive **shares**. An **operator** runs the pool's
 validators. The validators' withdrawal credentials point to the **pool contract**, so every exit
 and every reward skim lands in the pool, never with the operator. The operator earns a
-**commission** in basis points, taken only from rewards. A **registry** creates pools and lists
+**commission** in basis points, taken only from rewards. A **commission splitter** shares the
+commission between the operator and the team treasury. A **registry** creates pools and lists
 them for the app's Delegate screens.
 
 ```
@@ -39,7 +40,8 @@ EIP-7002 after a delay.
 
 ### Non-goals (v1)
 
-- Implementation, tests, deployment, oracle software. This document and the two interfaces only.
+- Implementation, tests, deployment, oracle software. This document and the three interfaces
+  only.
 - Liquid staking token (shares are not transferable in v1, see D6).
 - Permissionless operators and operator bonds (D7, D8).
 - MEV or fee-recipient enforcement on-chain (D10).
@@ -60,6 +62,10 @@ flowchart LR
     P -. "implementation()" .-> B
     P -- "deposit()" --> DC[Deposit contract<br/>0x0000…219ab5…7705Fa]
     P -- "exit / partial request" --> WR[EIP-7002 contract<br/>0x0000…0961Ef…c007002]
+    P -- "commission shares" --> CS[CommissionSplitter]
+    CS -- "CMU, operator part" --> OP
+    CS -- "CMU, treasury part" --> T[Team treasury]
+    TL -- "split ratio, treasury" --> CS
     CL[(Beacon chain)] -. "withdrawals, no code run<br/>(EIP-4895)" .-> P
     APP[CointMU App / Mobile / CLI] -- "views + events" --> R
     APP -- "views + events" --> P
@@ -70,13 +76,13 @@ withdrawal credentials of every validator the pool funds.
 
 ## 3. Roles
 
-| Role | Who (proposal) | Can | Cannot |
+| Role | Who (decided) | Can | Cannot |
 |---|---|---|---|
-| Owner | `TimelockController`, proposer = team multisig | Set parameters and roles, unpause, cancel a commission increase, set the commission recipient, request exits, confirm or reject a held report, create and seed pools, upgrade (via the beacon) | Act without the timelock delay |
-| Guardian | Team multisig, no timelock | `pauseDeposits`, `pauseReports`; confirm or reject a held report (5.5, D17); cancel queued timelock operations (canceller role) | Unpause, move funds, change parameters |
+| Owner | `TimelockController`, delay ≥ 7 days; proposer and executor = 2-of-3 maintainers multisig (D4) | Set parameters and roles, unpause, cancel a commission increase, set the commission recipient, request exits, confirm or reject a held report, create and seed pools, upgrade (via the beacon), set the splitter's ratio and treasury | Act without the timelock delay |
+| Guardian | 2-of-3 maintainers multisig, no timelock (D4, D17) | `pauseDeposits`, `pauseReports`; confirm or reject a held report (5.5, D17); cancel queued timelock operations (canceller role) | Unpause, move funds, change parameters |
 | Operator | One per pool, chosen at creation | Add or remove keys, pre-deposit, stake, request exits and partial withdrawals, propose commission | Move CMU anywhere but the deposit contract; raise commission without the timelock or above the cap |
-| Oracle | Committee contract (devnet: one EOA), D3 | `submitReport` within bounds | Move CMU; skip the bounds |
-| Commission recipient | D9 | Receives commission as shares, withdraws like any user | Anything else |
+| Oracle | 3-of-5 committee contract, members independent of the operators (devnet: one EOA), D3 | `submitReport` within bounds | Move CMU; skip the bounds |
+| Commission recipient | The commission splitter (D9, section 9.1) | Receives commission as shares, attributes them per report to the operator and treasury of that moment, redeems each payee's shares through the queue like any user | Anything else |
 | Anyone | | `deposit`, `requestWithdraw`, `claim` (own tickets), `applyCommission`, `triggerForcedExits` when eligible | |
 
 Roles are single addresses (`owner()`, `operator()`, `oracle()`, `guardian()`). The oracle
@@ -140,9 +146,9 @@ one transaction.
 |---|---|---|
 | 1 | **No instant recognition.** `totalAssets` never reads `address(this).balance`. Unaccounted CMU enters only through an oracle report (`elReceivedWei`, section 5) | A donation cannot change the price inside the attacker's transaction, or at all before the next report |
 | 2 | **Rise bound.** A report recognises at most `MAX_REWARD_APR_BPS` of growth, prorated by time (5.5). Extra `elReceivedWei` is deferred; extra CL growth holds the report | A donation is spread over many frames as ordinary rewards for every holder, so there is no step to exploit |
-| 3 | **Dead shares.** `createPool` is `payable` and seeds the pool with `seedAssets()` (proposal: 1 CMU) in the same transaction that deploys it. The seed's shares go to an unspendable address (`deadShares()`) | The pool is never empty, so there is no "first depositor". Moving the price needs a donation many times the seed, and the dead shares absorb their part of it |
-| 4 | **Virtual shares.** Share math uses `totalShares + virtualShares()` and `totalAssets + 1`, the OpenZeppelin ERC-4626 offset (proposal: `virtualShares() = 10**3`) | Defence in depth if the seed is ever bypassed, for example by a bug; bounds rounding loss |
-| 5 | **`minDeposit` and `ZeroShares`** (D1, proposal 1 CMU) | No dust deposits, and no deposit can round to 0 shares |
+| 3 | **Dead shares.** `createPool` is `payable` and seeds the pool with `seedAssets()` (D13: 1 CMU) in the same transaction that deploys it. The seed's shares go to an unspendable address (`deadShares()`) | The pool is never empty, so there is no "first depositor". Moving the price needs a donation many times the seed, and the dead shares absorb their part of it |
+| 4 | **Virtual shares.** Share math uses `totalShares + virtualShares()` and `totalAssets + 1`, the OpenZeppelin ERC-4626 offset (D13: `virtualShares() = 10**3`) | Defence in depth if the seed is ever bypassed, for example by a bug; bounds rounding loss |
+| 5 | **`minDeposit` and `ZeroShares`** (D1: 1 CMU) | No dust deposits, and no deposit can round to 0 shares |
 
 What remains: a donation is a gift to all holders and pays commission like any reward. No one
 can take it back out. Defence 3 changes the registry ABI: `createPool` is `payable`,
@@ -242,6 +248,7 @@ sequenceDiagram
     end
     P->>P: apply clBalance, processedDeposits, accountedBalance += recognised elReceived
     P->>P: mint commission shares if rewards push price above the high-water mark
+    P->>P: if minted: splitter.onCommissionMinted(operator, shares) (9.1)
     P->>P: validator status updates (confirmed / invalid / exited)
     P->>P: finalize tickets <= finalizeUpToRequestId while buffer covers them
     P-->>O: emit ReportApplied(...), ValidatorConfirmed/Exited, WithdrawalFinalized...
@@ -252,8 +259,8 @@ sequenceDiagram
 | Model | Trust | Cost | Use |
 |---|---|---|---|
 | A. Single reporter (EOA or multisig) | Fully trusted within the bounds | Lowest | Devnet only |
-| B. N-of-M committee: members post the hash of their report for a frame; the report applies when a quorum agrees | Honest quorum; members independent of the operator | Medium: committee contract and M oracle daemons | **Proposed for v1** |
-| C. Proofs against EIP-4788 beacon roots: SSZ Merkle proofs of validator credentials and balances, checked on-chain | Only the beacon chain | High gas for balances; proofs must use a root from the last 8191 slots (≈13.6 h on the devnet, ≈27 h at 12 s slots) | **Proposed for credential confirmation** (one proof per key, cheap) in v1.1. Details in 5.7, D15 |
+| B. N-of-M committee: members post the hash of their report for a frame; the report applies when a quorum agrees | Honest quorum; members independent of the operator | Medium: committee contract and M oracle daemons | **v1: 3-of-5, members independent of the operators** (D3) |
+| C. Proofs against EIP-4788 beacon roots: SSZ Merkle proofs of validator credentials and balances, checked on-chain | Only the beacon chain | High gas for balances; proofs must use a root from the last 8191 slots (≈13.6 h on the devnet, ≈27 h at 12 s slots) | **v1.1: credential confirmation** (one proof per key, cheap), plus slashed and exit status. Details in 5.7, D15 |
 
 The beacon-roots contract (EIP-4788) is live on the devnet (verified, section 17). So C is
 available for credential checks without new infrastructure.
@@ -289,7 +296,7 @@ changes:
 
 **Value bounds** compare `rewards = post - pre` with the pool's value before the report:
 
-| Bound | Formula | Proposal (D13) |
+| Bound | Formula | Value (D13, to revisit after the rehearsal) |
 |---|---|---|
 | Maximum rise | `pre × MAX_REWARD_APR_BPS × min(Δt, MAX_REPORT_GAP) / (10 000 × 365 days)` | 1500 bps a year (15 %). `MAX_REPORT_GAP` 7 days, so a long silence cannot unlock a big jump |
 | Maximum drop | `pre × MAX_LOSS_BPS / 10 000`, per report | 500 bps (5 %) |
@@ -304,7 +311,7 @@ When a bound is broken:
 |---|---|---|
 | Rise above the maximum, and `elReceivedWei` covers the excess | **Applied, clamped.** The recognised `elReceivedWei` drops by the excess. The deferred part stays unaccounted and counts in a later report (`ReportApplied.deferredElWei`). Deferral stops at the maximum rise, so it can never turn an exit into a fake loss | Automatic |
 | Rise above the maximum from CL balances alone | **Held** (`ReportHeld`, reason `MAX_RISE`). Protocol rewards cannot grow CL balances that fast. Likely causes: a third-party top-up, or a bad oracle | Guardian or owner: `confirmHeldReport(report)` (the hash must match) or `rejectHeldReport()` |
-| Drop above the maximum | **Held** (reason `MAX_LOSS`) | Applied automatically by a later report, at least `LOSS_CONFIRM_SLOTS` (proposal: 2 frames) after the first held `refSlot`, that still breaks the loss bound. Or the guardian or owner confirms early, or rejects |
+| Drop above the maximum | **Held** (reason `MAX_LOSS`) | Applied automatically by a later report, at least `LOSS_CONFIRM_SLOTS` (D13: 2 frames) after the first held `refSlot`, that still breaks the loss bound. Or the guardian or owner confirms early, or rejects |
 
 While a report is held (`poolSummary().isReportHeld`, `heldReport()`):
 
@@ -317,10 +324,13 @@ While a report is held (`poolSummary().isReportHeld`, `heldReport()`):
   - If it breaks a bound again, it becomes the held report. The loss window still counts from
     the first held `refSlot`.
 
-The guardian can confirm a held report, not only the timelocked owner. Otherwise a real loss,
-or a legitimate top-up, would freeze finalization for the whole timelock delay. A confirmed
-report therefore needs both the oracle quorum and the guardian multisig to agree (D17). Every
-bound value is an owner parameter, so changing one goes through the timelock (D13).
+The guardian (the 2-of-3 maintainers multisig) confirms a held report, together with the oracle
+quorum that submitted it (D17). The timelocked owner can also confirm, but only after its delay;
+the guardian exists so that a real loss, or a legitimate top-up, does not freeze finalization for
+the whole timelock delay. A confirmed report therefore needs both the oracle quorum and the
+guardian multisig to agree. Every bound value is an owner parameter, so changing one goes through
+the timelock. The values are fixed for now and are to be revisited after the devnet rehearsal
+(D13, section 18).
 
 ### 5.6 Worked example
 
@@ -346,7 +356,7 @@ by timestamp. A contract can check SSZ Merkle proofs against such a root:
 Each proof is about 50 sibling hashes: 3 for the block header, 6 for `BeaconState`, about 40
 for the list and 3 for the validator container.
 
-| Use | What is proven | Cost (estimate, not measured) | Proposal |
+| Use | What is proven | Cost (estimate, not measured) | Plan (D15) |
 |---|---|---|---|
 | Credential confirmation | `validators[i]` pubkey and `withdrawal_credentials`, for one key | One proof, roughly 50–80k gas, once per key | **Complement, v1.1.** Takes the oracle out of the front-run check (5.4) |
 | Slashed and exited status | `validators[i].slashed`, `exit_epoch` | One proof per event | Complement; anyone can trigger loss handling or exit bookkeeping |
@@ -374,8 +384,8 @@ Cons and complexity:
   debug endpoints was not checked.
 - **Audit surface.** More code goes into the upgradeable pool.
 
-Proposal (D15): v1 uses the oracle with bounds. v1.1 adds credential and slashed/exit proofs.
-Decide on optimistic balances once v1 is running.
+Decision (D15): v1 uses the oracle with bounds. v1.1 adds credential and slashed/exit proofs.
+Optimistic balances are decided once v1 is running.
 
 ## 6. Withdrawals
 
@@ -426,7 +436,7 @@ The buffer is the unstaked part of the pool. Its CMU is spent in this order:
 
 1. `reservedAssets` (finalized tickets): untouchable.
 2. Pending tickets (`pendingWithdrawalAssets`).
-3. The buffer target: `BUFFER_TARGET_BPS` of totalAssets (proposal: 500 = 5 %), so small
+3. The buffer target: `BUFFER_TARGET_BPS` of totalAssets (D13: 500 = 5 %), so small
    withdrawals finalize at the next report without any exit.
 4. Only the excess may be staked. `stake` reverts with `InsufficientBuffer` otherwise.
 
@@ -437,7 +447,7 @@ comparison. CointMU production slot time is not decided.
 
 | Step | Epochs | Devnet (6 s) | 12 s slots |
 |---|---|---|---|
-| Buffer covers the ticket: wait for the next report | ≤ 1 frame (`REPORT_FRAME_EPOCHS`, proposal 225) | ≤ 12 h (devnet test frame can be 10 epochs ≈ 32 min) | ≤ 24 h |
+| Buffer covers the ticket: wait for the next report | ≤ 1 frame (`REPORT_FRAME_EPOCHS`, D13: 225) | ≤ 12 h (devnet test frame can be 10 epochs ≈ 32 min) | ≤ 24 h |
 | Operator notices the shortfall and requests an exit | ≤ 1 frame (operator SLA) | | |
 | Exit queue: `exit_epoch` ≥ current + 1 + `MAX_SEED_LOOKAHEAD` (4), plus churn (devnet: min churn 128 CMU/epoch = 4 validators/epoch) | ≥ 5 | ≥ 16 min | ≥ 1 h |
 | `MIN_VALIDATOR_WITHDRAWABILITY_DELAY` | 256 | 13.65 h | 27.3 h |
@@ -473,7 +483,7 @@ When an exit is triggered:
 | Trigger | Caller | Condition |
 |---|---|---|
 | Normal liquidity | Operator (`requestValidatorExits`) | Pending tickets exceed the buffer and exits already in flight. Operator SLA: within one frame |
-| Forced liquidity | **Anyone** (`triggerForcedExits`) | The oldest pending ticket is older than `forcedExitDelay` (proposal 3 days; devnet 1 h) **and** `bufferedAssets + exitingValidators × 32 CMU < pendingWithdrawalAssets`. The pool picks the `Staked` validators with the lowest ids that were staked at least `MIN_EXIT_AGE` ago; the count is `forcedExitCount()` = `ceil(shortfall / 32 CMU)`, capped by `maxValidators` |
+| Forced liquidity | **Anyone** (`triggerForcedExits`) | The oldest pending ticket is older than `forcedExitDelay` (D13: 3 days; devnet 1 h) **and** `bufferedAssets + exitingValidators × 32 CMU < pendingWithdrawalAssets`. The pool picks the `Staked` validators with the lowest ids that were staked at least `MIN_EXIT_AGE` ago; the count is `forcedExitCount()` = `ceil(shortfall / 32 CMU)`, capped by `maxValidators` |
 | Operator removal or misbehaviour | Owner (`requestValidatorExits`) | Governance decision, timelocked |
 | Wind-down | Operator or owner | Pool `Closed` in the registry |
 | Slashing | Beacon chain | Automatic; the oracle reports it exited |
@@ -500,9 +510,9 @@ Rules:
      instead of leaking CMU into rewards.
 2. **The caller sets a ceiling.** `maxFeePerRequest` (`ExitFeeAboveLimit`) protects a caller whose
    transaction lands after the fee was pushed up.
-3. **No reimbursement.** `triggerForcedExits` never pays fees back from the pool, so exits cannot
-   drain it. The caller is usually a user waiting in the queue, and at normal fees the cost is
-   negligible. D16 covers a capped reimbursement, in case fees turn out to be a barrier.
+3. **No reimbursement (D16).** `triggerForcedExits` never pays fees back from the pool, so exits
+   cannot drain it. The caller is usually a user waiting in the queue, and at normal fees the
+   cost is negligible.
 4. **Spam exits nothing extra.** The forced path runs only once the oldest ticket is older than
    `forcedExitDelay`. It exits at most `forcedExitCount()` validators:
    `ceil((pendingWithdrawalAssets - bufferedAssets - exitingValidators × 32 CMU) / 32 CMU)`.
@@ -527,7 +537,7 @@ included, for as long as they keep paying exponentially more.
 The pool builds its own credentials: `0x02 ++ 11 zero bytes ++ address(this)`
 (`withdrawalCredentials()`).
 
-**Proposal: 0x02 (EIP-7251 compounding).** Reasons:
+**Decided: 0x02 (EIP-7251 compounding), 32 CMU per validator (D5).** Reasons:
 
 - **Liquidity without exits.** With 0x02, EIP-7002 partial withdrawals (`amount > 0`) can pull
   excess balance above 32 CMU on demand. With 0x01 the only tool is a full exit.
@@ -537,7 +547,7 @@ The pool builds its own credentials: `0x02 ++ 11 zero bytes ++ address(this)`
   `0x0000BBdDc7CE488642fb579F8B00f3a590007251`, verified on the devnet) to cut the key count.
 - The devnet already runs both types (validators 60 to 63 are 0x02), so both paths can be tested.
 
-Trade-offs, and why 0x01 is a reasonable alternative:
+Trade-offs against 0x01, the alternative:
 
 - With 0x01, rewards are **skimmed automatically** to the pool, so the buffer refills on its own.
   With 0x02, rewards stay on the beacon chain until the operator, or the forced path, requests a
@@ -549,21 +559,96 @@ Trade-offs, and why 0x01 is a reasonable alternative:
 
 ## 9. Commission (D2, D9, D14)
 
-- `commissionBps`, in basis points of **rewards only**, never of principal.
-- **High-water mark** (proposal, D14): commission is charged only on the part of the rewards that
+- `commissionBps`, in basis points of **rewards only**, never of principal. **Default 1000
+  (10 %)** (D2): the value the owner passes to `createPool` unless there is a reason not to.
+- **High-water mark** (D14): commission is charged only on the part of the rewards that
   lifts the share price above its previous peak (`highWaterMark()`). After a slashing loss,
   rewards first rebuild the old price, without commission.
 - Paid by minting new shares to `commissionRecipient()`: no CMU moves. The recipient exits
   through the normal queue.
 - **Cap:** `maxCommissionBps()`, immutable per pool, set at creation from a registry-wide
-  constant (proposal: 2000 = 20 %).
+  constant: 2000 = 20 % (D2).
 - **Changes:** `proposeCommission(newBps)` by the operator.
   - A decrease applies at once (`CommissionChanged`).
-  - An increase waits `commissionTimelock()` (proposal: 7 days, at least the worst-case
-    withdrawal time, so users can leave first; devnet: 1 h). Then anyone calls `applyCommission()`.
+  - An increase waits `commissionTimelock()`: 7 days, at least the worst-case withdrawal time,
+    so users can leave first; devnet: 1 h (D2). Then anyone calls `applyCommission()`.
   - The owner can `cancelCommission()`.
-- Recipient (D9): operator, treasury, or a split. A splitter contract as the recipient covers a
-  split without changing this interface.
+- **Recipient** (D9): the commission splitter (9.1), for every pool.
+
+### 9.1 Commission splitter (D9)
+
+The commission is split like the protocol fee of ETH pooled staking (for example Lido, where
+the fee is shared between node operators and the DAO treasury). Interface:
+[`ICommissionSplitter`](../src/interfaces/ICommissionSplitter.sol).
+
+| | |
+|---|---|
+| Deployment | One splitter for all pools, deployed before the first pool. `createPool` passes its address as `commissionRecipient` |
+| Split | `operatorShareBps()` to the pool's operator, the rest to `treasury()`. Starts at 5000: **50 % operator, 50 % team treasury** |
+| Owner | The governance `TimelockController`. `setOperatorShareBps` and `setTreasury` wait for the timelock delay |
+| Attribution | **Per report.** The operator, ratio and treasury in effect when a report mints the commission decide who owns it, for good |
+
+**Earned commission is never changed by a later change.** When a report mints commission shares
+to the splitter, the pool calls `onCommissionMinted(operator(), shares)` in the same
+transaction. The splitter reads its current ratio and treasury and records the shares at once:
+`shares × operatorShareBps / 10 000` (rounded down) to that operator, the rest to that treasury
+(`CommissionAttributed`). From then on they are that payee's shares:
+
+- A replaced operator keeps everything attributed while they were the operator, and the new
+  operator gets nothing of it.
+- A new ratio or treasury applies only to commission minted after the change.
+- Until redeemed, each payee's shares earn rewards and bear losses like any other shares, so
+  each payee carries the result of its own shares only.
+
+The amounts are recorded in **shares**, not CMU: the commission only becomes CMU when it is
+redeemed through the queue, days later, and its value moves in between. Recording a CMU amount
+at mint time would promise CMU the shares might not be worth after a loss.
+
+Option chosen: **(a) attribute per report**, not **(b) settle first** (settle all pending
+commission with the old values inside every change):
+
+| | (a) Per report (chosen) | (b) Settle first |
+|---|---|---|
+| Hooks | One: pool → splitter at each report that mints commission | Two: the pool's operator change must call the splitter, and the splitter's setters must settle |
+| Ratio or treasury change | Nothing to do | Settle every pool in the governance transaction: a loop whose gas grows with the pool count, and one failing pool blocks the change |
+| Unattributed commission | Never exists | Exists between changes; correctness depends on no change path forgetting to settle |
+| Cost | Fixed, a few storage writes per report | Per change, proportional to the pools |
+
+Shares are not transferable in v1 (D6), so the splitter cannot hand shares on. It redeems each
+payee's shares like any user:
+
+```mermaid
+sequenceDiagram
+    actor A as Anyone
+    participant S as CommissionSplitter
+    participant P as StakingPool
+    P->>S: report mints commission shares to S
+    P->>S: onCommissionMinted(operator, shares)
+    S->>S: attribute: operator shares × bps / 10 000, treasury the rest
+    A->>S: requestRedeem(pool, payee)
+    S->>P: requestWithdraw(shares attributed to payee)
+    Note over P: ticket finalizes like any other (section 6)
+    A->>S: claimRedeem(pool, requestId)
+    S->>P: claim(requestId)
+    P->>S: assets
+    S->>S: credit all assets to the request's payee
+    A->>S: release(payee)
+    S->>S: send the credited CMU to the payee, never to the caller
+```
+
+Rules:
+
+- The splitter accepts only pools of the registry (`UnknownPool`), as callers of
+  `onCommissionMinted` and as arguments.
+- `onCommissionMinted` only writes storage (its only call is `registry.isPool`), so it cannot
+  revert for a registry pool. A revert there would block the pool's reports (12.5).
+- Anyone can call `requestRedeem`, `claimRedeem` and `release`. Each one can only move CMU along
+  the fixed path pool → splitter → payee, so open calls cost nothing but the caller's gas.
+- The operator's part rounds down; the treasury gets the remainder, so no share is left
+  unattributed. Invariant: per pool, the shares attributed to all payees plus the shares in the
+  splitter's open requests equal the splitter's shares in that pool.
+- Payees **pull** with `release`. A payee that cannot receive CMU blocks only its own payout, never
+  the other payee's.
 
 ## 10. Validator registration
 
@@ -590,7 +675,8 @@ Defences:
 
 An invalid BLS signature on the pre-deposit also loses 1 CMU: the beacon chain skips the deposit.
 EIP-2537 (BLS12-381 precompiles, live since Prague) would allow checking the signature in
-`addValidators`, at a gas cost per key (D8).
+`addValidators`, at a gas cost per key. v1 does not: the maintainers accept the 1 CMU
+pre-deposit risk, bounded by the vetted key limit (D8).
 
 ### 10.2 Flow
 
@@ -678,6 +764,7 @@ requests, claims and exits stay open in every case.
 | Fee refund in exit functions | `msg.sender` | Same lock; refund last |
 | Beacon deposit | Deposit contract (system, fixed address) | Fixed address, value from the buffer accounting |
 | Exit / partial request | EIP-7002 contract (system, fixed address) | Exact fee, failed call reverts (`ExitRequestFailed`) |
+| `onCommissionMinted` in a report | The commission splitter (`commissionRecipient`, set by the timelocked owner) | Called after the shares are minted; the splitter only writes its own storage and cannot call back into the pool (9.1) |
 
 All state-changing externals share one lock. Views read no external contracts except the
 registry's `getPools`, which only calls registry pools.
@@ -692,12 +779,13 @@ need every validator to exit and every user to re-deposit.
 |---|---|---|
 | Immutable | No upgrade-key risk | Bugs are permanent; credentials are bound to the broken code |
 | UUPS proxy per pool | Can fix bugs; per-pool control | N upgrades for N pools; a bad upgrade can brick the upgrade path itself |
-| **BeaconProxy per pool + one UpgradeableBeacon (proposed)** | Can fix bugs; one upgrade covers every pool; fits the factory | Same key risk as UUPS; every pool changes at once |
+| **BeaconProxy per pool + one UpgradeableBeacon (decided, D4)** | Can fix bugs; one upgrade covers every pool; fits the factory | Same key risk as UUPS; every pool changes at once |
 
-Mitigations for the proposed option:
+Mitigations for the chosen option:
 
 - The beacon owner is a `TimelockController` with a delay of at least the worst-case
-  withdrawal time (proposal: 7 days), so users can leave before an upgrade they object to.
+  withdrawal time (at least 7 days), so users can leave before an upgrade they object to.
+- The timelock's proposer and executor is the 2-of-3 maintainers multisig.
 - The guardian holds the timelock's canceller role.
 - Storage follows ERC-7201 namespaces.
 - Upgrades are announced through the existing announcement feed.
@@ -738,6 +826,11 @@ keep working.
 | Guardian | Confirm a fake held report together with a compromised oracle | Step change in price | Needs both to collude; owner replaces both | Collusion (D17) |
 | Guardian | Pause deposits or reports | Liveness only | Owner unpauses; withdrawals and exits are never paused | A report pause stalls finalization |
 | Owner / timelock | Malicious upgrade or parameter change | Total loss | Delay of at least the worst-case withdrawal time, guardian cancels, public announcement (12.3) | Users who cannot exit within the delay |
+| Owner / timelock | Change the splitter's ratio or treasury | Moves commission between operator and treasury; user CMU is not affected | Timelock delay; applies only to commission minted after the change, never to commission already earned (9.1) | None for users. A treasury replaced after a key leak keeps the shares attributed to it, so the treasury should be a multisig |
+| Owner / timelock | Replace an operator to redirect commission they already earned | The old operator loses earned commission | Commission is attributed per report to the operator of that report; a replacement only affects later reports (9.1) | An operator replaced for misconduct also keeps what it earned before (no clawback) |
+| Owner / timelock | Point `commissionRecipient` at a contract whose `onCommissionMinted` reverts | Reports that mint commission revert; finalization stalls | Timelock delay; the splitter's hook only writes storage (9.1) | Stall until the owner sets a working recipient (timelock delay) |
+| Anyone | Call the splitter's open functions | Redeem commission early, or for another payee | CMU only moves pool → splitter → the payee the shares are attributed to; payees pull (9.1) | None known |
+| Anyone | Call `onCommissionMinted` directly | Attribute shares the splitter never received | Only registry pools may call (`UnknownPool`) | None known |
 | Beacon chain | Slashing, penalties | Loss | Shared pro rata; no commission below the high-water mark; 32 CMU per validator | Inherent to staking |
 
 ## 13. App read model (Delegate screens)
@@ -768,14 +861,18 @@ without building this repo.
 
 1. **Source of truth:** `src/interfaces/*.sol` here.
 2. **Release:** a tag `vX.Y.Z` on `main` runs CI. CI builds with the pinned compiler and writes:
-   - `abi/IStakingPool.json`, `abi/IStakingPoolRegistry.json`: plain ABI arrays from
-     `out/<Name>.sol/<Name>.json` → `.abi`.
+   - `abi/IStakingPool.json`, `abi/IStakingPoolRegistry.json`, `abi/ICommissionSplitter.json`:
+     plain ABI arrays from `out/<Name>.sol/<Name>.json` → `.abi`.
    - `abi/index.ts`: the same ABIs `as const`, for typed ethers v6 and viem calls.
-   - `deployments.json`: `chainId → { registry, beacon, deployBlock }` (empty until a deployment).
+   - `deployments.json`: `chainId → { registry, beacon, commissionSplitter, deployBlock }` (empty
+     until a deployment).
    - `SHA256SUMS`.
 3. **Publish:**
-   - A **public npm package** (name TBD, D11) with only those files: no Solidity source, no
-     tests, no scripts.
+   - A **public npm package, `@cointmu/contracts-abi`** (D11), with only those files: no
+     Solidity source, no tests, no scripts.
+   - **Prerequisite:** the scope `@cointmu` needs an npm organization named `cointmu`. The
+     maintainers must create it on npmjs.com before the first release, and give release CI a
+     publish token scoped to that package.
    - The same files are attached to this repo's GitHub Release, for the record.
    - **Secrets:** the npm publish token is the only CI secret. Only the release workflow gets
      it, through a protected `release` environment limited to `main` and tags `v*`. Pull
@@ -797,27 +894,29 @@ Rejected alternatives:
 - A public mirror repo with release assets: it works, but it is one more repo and one more token.
   This is the fallback if npm is unwanted.
 
-## 15. Open decisions
+## 15. Decisions
 
-| # | Decision | Proposal | Why it matters |
+Decided by the maintainers on **2026-12-06**.
+
+| # | Decision | Decided | Why it matters |
 |---|---|---|---|
 | D1 | Minimum deposit | 1 CMU (parameter `MIN_DEPOSIT`) | Dust and rounding; a lower value costs nothing on-chain |
-| D2 | Commission cap and timelock | Cap 2000 bps (immutable per pool); increase timelock 7 days (devnet 1 h) | Cap bounds operator greed; timelock lets users exit first |
-| D3 | Oracle model | v1: 3-of-5 committee independent of the operator, plus bounds; devnet: one EOA. v1.1: EIP-4788 proofs for credential confirmation | Main trust assumption of the pool (section 5.4). Residual risk: a silent oracle stalls finalization |
-| D4 | Upgradeability | BeaconProxy + UpgradeableBeacon, owner = TimelockController ≥ 7 days, guardian = canceller | Credentials bind the address forever (section 12.3) |
+| D2 | Commission cap, timelock and default | Cap 2000 bps (immutable per pool); increase timelock 7 days (devnet 1 h); default commission 1000 bps (10 %) | Cap bounds operator greed; timelock lets users exit first |
+| D3 | Oracle model | v1: 3-of-5 committee independent of the operators, plus bounds; devnet: one EOA. v1.1 adds EIP-4788 credential proofs | Main trust assumption of the pool (section 5.4). Residual risk: a silent oracle stalls finalization |
+| D4 | Upgradeability and governance | BeaconProxy + UpgradeableBeacon; owner = TimelockController with a delay of at least 7 days; proposer and executor = 2-of-3 maintainers multisig; guardian = canceller | Credentials bind the address forever (section 12.3) |
 | D5 | Credentials | 0x02, staking 32 CMU per validator | Partial withdrawals and compounding vs automatic skims (section 8) |
 | D6 | Transferable shares | No, in v1 | Transferable = ERC-20 liquid staking token: DeFi use, but cost basis and history get harder and secondary markets amplify oracle errors. Adding it later is a minor ABI change (`IERC20`) |
 | D7 | Who creates pools | Registry owner only, in v1 | Permissionless pools need operator bonds and spam handling |
-| D8 | Pre-deposit loss (1 CMU per key) | Accept, bounded by the vetted key limit; no bond and no on-chain BLS check in v1 | Bond or EIP-2537 check remove the loss, at the cost of complexity or gas |
-| D9 | Commission recipient | Operator address, set by the owner | Operator, treasury, or a splitter contract |
+| D8 | Pre-deposit loss (1 CMU per key) | Accepted, bounded by the vetted key limit; no bond and no on-chain BLS check in v1 | Bond or EIP-2537 check remove the loss, at the cost of complexity or gas |
+| D9 | Commission recipient | A splitter contract, like ETH pooled staking (for example Lido): 50 % operator, 50 % team treasury. The ratio is an owner parameter, so it changes only through the timelock (section 9.1, `ICommissionSplitter`) | Operators and the treasury both earn from the pool; one contract for all pools |
 | D10 | Execution-layer fee recipient | Operators set the pool address as fee recipient; the oracle flags blocks that pay elsewhere | Fees go to the pool only if the operator configures it; not enforceable on-chain |
-| D11 | ABI package name | Public npm package, name TBD | Section 14 |
+| D11 | ABI package name | `@cointmu/contracts-abi` on npm. The maintainers must create the npm organization `cointmu` first | Section 14 |
 | D12 | License and source verification | **Decided 2026-12-06: MIT**, applied now (`LICENSE`, SPDX `MIT`; the repo is public). Explorer verification at deployment, once the explorer supports it | Public source helps users trust the pool |
-| D13 | Report frame, bounds and exit timings | Frame 225 epochs; `MAX_REWARD_APR_BPS` 1500; `MAX_REPORT_GAP` 7 days; `MAX_LOSS_BPS` 500; `LOSS_CONFIRM_SLOTS` 2 frames; `BUFFER_TARGET_BPS` 500; `forcedExitDelay` 3 days (devnet 1 h); `MIN_EXIT_AGE` activation + 256 epochs; `EXIT_REQUEST_TIMEOUT` 1 frame after the expected exit epoch; `seedAssets` 1 CMU; `virtualShares` 10**3 | Tighter bounds are safer against the oracle but hold more real events |
+| D13 | Report frame, bounds and exit timings | Keep the values below for now. **To revisit after the rehearsal** (section 18). Frame 225 epochs; `MAX_REWARD_APR_BPS` 1500; `MAX_REPORT_GAP` 7 days; `MAX_LOSS_BPS` 500; `LOSS_CONFIRM_SLOTS` 2 frames; `BUFFER_TARGET_BPS` 500; `forcedExitDelay` 3 days (devnet 1 h); `MIN_EXIT_AGE` activation + 256 epochs; `EXIT_REQUEST_TIMEOUT` 1 frame after the expected exit epoch; `seedAssets` 1 CMU; `virtualShares` 10**3 | Tighter bounds are safer against the oracle but hold more real events |
 | D14 | High-water mark for commission | Yes | Operator does not earn commission on recovering its own losses |
-| D15 | Proofs against beacon roots (EIP-4788) | v1.1: credential and slashed/exit proofs as a complement. Balances stay oracle-reported; optimistic balance challenges are decided after v1 | Section 5.7: less trust, against gas, fork maintenance and prover infrastructure |
-| D16 | Fee reimbursement for forced exits | None: the caller pays from `msg.value` | A capped reimbursement (only for calls that exit validators, at most a small multiple of the base fee) helps users when fees are high, but opens a drain path that must be guarded |
-| D17 | Who confirms a held report | Guardian or owner. A held loss also applies after a confirming report | Owner only resists guardian+oracle collusion, but freezes finalization for the timelock delay |
+| D15 | Proofs against beacon roots (EIP-4788) | v1: oracle plus bounds. v1.1: credential and slashed/exit proofs. Optimistic balance challenges are decided after v1 | Section 5.7: less trust, against gas, fork maintenance and prover infrastructure |
+| D16 | Fee reimbursement for forced exits | None: the caller pays from `msg.value` | A reimbursement would open a drain path on the pool |
+| D17 | Who confirms a held report | The guardian (2-of-3 maintainers multisig), together with the oracle quorum that submitted it. The timelocked owner can also confirm after its delay. A held loss also applies after a confirming report | A real loss does not freeze finalization for the timelock delay; a fake one needs the oracle quorum and the guardian to collude |
 
 ## 16. Compiler and EVM version
 
@@ -832,7 +931,8 @@ The devnet's existing `CointMU-Node/devnet/contracts` uses `0.8.28` / `prague`; 
 
 Verified 2026-12-05: both interfaces compile with the official `solc-linux-amd64-v0.8.39+commit.ce47f2c8`
 binary (sha256 `b8b0642d…c666`, matching `list.json`) and `--evm-version osaka`, with no
-warnings. The ABIs have no overloaded names, so ethers v6 can call every function by name.
+warnings. On 2026-12-06 the same held for all three interfaces, `ICommissionSplitter` included.
+The ABIs have no overloaded names, so ethers v6 can call every function by name.
 
 CI (`.github/workflows/ci.yml`) runs on every pull request and push to `main`, with Foundry
 `v1.10.1` and actions pinned by commit SHA:
@@ -868,15 +968,21 @@ withdraw to test account 0, not to a pool.
 
 ## 18. Next steps (not in this PR)
 
-1. Rizki decides D1 to D17.
-2. Implementation plan: pool, registry and oracle committee, with Foundry tests for:
+1. The maintainers create the npm organization `cointmu` for `@cointmu/contracts-abi` (D11).
+2. Implementation plan: pool, registry, commission splitter and oracle committee, with Foundry
+   tests for:
    - deposit and withdraw math and rounding;
    - inflation and donation scenarios;
    - report bounds, deferral and held reports;
    - FIFO finalization;
    - forced exits and fee refunds;
+   - commission attribution per report, rounding, redeem and release; a change of operator,
+     ratio or treasury leaves commission already attributed unchanged;
    - reentrancy;
    - upgrade storage layout.
 3. Release CI for the ABI package (section 14).
-4. Deploy to the devnet with a single-EOA oracle; run the full deposit → stake → report → exit →
-   claim cycle.
+4. **Rehearsal:** deploy to the devnet with a single-EOA oracle and the 1 h devnet timelocks; run
+   the full deposit → stake → report → exit → claim cycle, and a commission split.
+5. Revisit the D13 bound and timing values with what the rehearsal shows.
+6. At deployment: verify the source on the explorer once the explorer supports it (D12). The
+   MIT `LICENSE` and SPDX headers are already in place.

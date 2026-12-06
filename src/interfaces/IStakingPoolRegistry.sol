@@ -5,7 +5,7 @@ pragma solidity ^0.8.31;
 /// @notice Factory and directory of CointMU staking pools. The app lists pools from here and
 ///         reads live figures (commission, stake, pause state) from each pool.
 /// @dev Design spec: docs/staking-pool-spec.md. Every pool is a BeaconProxy that points to one
-///      UpgradeableBeacon, so one timelocked upgrade covers all pools (open decision D4).
+///      UpgradeableBeacon, so one timelocked upgrade covers all pools (decision D4).
 interface IStakingPoolRegistry {
     // ---------------------------------------------------------------------------------------
     // Types
@@ -30,10 +30,12 @@ interface IStakingPoolRegistry {
         address operator;
         address oracle;
         address guardian;
+        /// The commission splitter (ICommissionSplitter, D9).
         address commissionRecipient;
-        /// Starting commission; must be <= the pool's immutable cap.
+        /// Starting commission; must be <= the pool's immutable cap (2000 bps, D2). Default
+        /// 1000 bps (10 %).
         uint16 commissionBps;
-        /// Minimum deposit, in wei.
+        /// Minimum deposit, in wei. 1 CMU (D1).
         uint256 minDeposit;
     }
 
@@ -93,7 +95,7 @@ interface IStakingPoolRegistry {
     /// @notice Deploys a new pool (BeaconProxy), initialises it and seeds it with msg.value =
     ///         `seedAssets()`, all in one transaction, then lists it as Active. Owner only.
     /// @dev The seed is minted as dead shares to an unspendable address, so no one can ever be
-    ///      the first depositor of an empty pool. Permissioned in v1 (open decision D7).
+    ///      the first depositor of an empty pool. Permissioned in v1 (decision D7).
     /// @return pool Address of the new pool; also the address in its withdrawal credentials.
     function createPool(PoolParams calldata params) external payable returns (address pool);
 

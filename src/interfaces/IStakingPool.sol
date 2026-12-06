@@ -8,7 +8,7 @@ pragma solidity ^0.8.31;
 ///         the validator balances reported by the oracle, never from events.
 /// @dev Design spec: docs/staking-pool-spec.md. Units: `assets` are in wei, consensus-layer
 ///      amounts (`...Gwei`) are in gwei. Validator ids are indexes into this pool's key list,
-///      not beacon-chain validator indexes. Shares are not transferable in v1 (open decision D6).
+///      not beacon-chain validator indexes. Shares are not transferable in v1 (decision D6).
 interface IStakingPool {
     // ---------------------------------------------------------------------------------------
     // Types
@@ -420,6 +420,10 @@ interface IStakingPool {
     ///         `elReceivedWei`; if it still breaks the rise bound, or breaks the loss bound, it is
     ///         held instead (ReportHeld). A held loss is applied when a later report, at least
     ///         `LOSS_CONFIRM_SLOTS` after the first held refSlot, also breaks the loss bound.
+    /// @dev When it mints commission shares, it then calls
+    ///      `ICommissionSplitter(commissionRecipient()).onCommissionMinted(operator(), shares)`,
+    ///      so the commission is attributed to the operator, ratio and treasury of this report
+    ///      (spec 9.1). `confirmHeldReport` does the same.
     function submitReport(OracleReport calldata report) external;
 
     /// @notice Applies the held report, skipping the rise and loss bounds. Guardian or owner.
@@ -449,10 +453,14 @@ interface IStakingPool {
     function cancelCommission() external;
 
     /// @notice Sets the address that receives commission shares. Owner only.
+    /// @dev Must be a commission splitter (ICommissionSplitter): reports that mint commission
+    ///      call its `onCommissionMinted`, and revert if that call reverts.
     function setCommissionRecipient(address recipient) external;
 
     /// @notice Replaces the operator, oracle or guardian. Owner only.
     /// @param role keccak256 of "OPERATOR", "ORACLE" or "GUARDIAN".
+    /// @dev A new operator earns commission from the next report on. Commission minted before
+    ///      stays attributed to the old operator in the splitter (spec 9.1); nothing to settle.
     function setRole(bytes32 role, address account) external;
 
     /// @notice Sets a numeric parameter (see ParameterChanged). Owner only.
@@ -578,7 +586,7 @@ interface IStakingPool {
     /// @notice Pending commission change; (0, 0) if none.
     function pendingCommission() external view returns (uint16 bps, uint64 eta);
 
-    /// @notice Receiver of commission shares.
+    /// @notice Receiver of commission shares: the commission splitter (ICommissionSplitter, D9).
     function commissionRecipient() external view returns (address);
 
     /// @notice Share price below which no commission is charged, in wei per 1e18 shares.
