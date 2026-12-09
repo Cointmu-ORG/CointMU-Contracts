@@ -2,8 +2,10 @@
 pragma solidity 0.8.39;
 
 import {Test} from "forge-std/Test.sol";
+import {IStakingPool} from "../../src/interfaces/IStakingPool.sol";
 import {IStakingPoolRegistry} from "../../src/interfaces/IStakingPoolRegistry.sol";
 import {PoolDefaults} from "../../src/pool/StakingPoolStorage.sol";
+import {SplitterMock} from "../mocks/SplitterMock.sol";
 import {PoolHarness} from "./PoolHarness.sol";
 
 /// @dev Deploys a PoolHarness with D13 defaults and a 1 CMU seed. Tests set state the later
@@ -22,7 +24,8 @@ abstract contract PoolFixture is Test {
     address internal operator = makeAddr("operator");
     address internal oracle = makeAddr("oracle");
     address internal guardian = makeAddr("guardian");
-    address internal recipient = makeAddr("recipient");
+    address internal recipient;
+    SplitterMock internal splitter;
     address internal registry = makeAddr("registry");
     address internal alice = makeAddr("alice");
     address internal bob = makeAddr("bob");
@@ -31,6 +34,8 @@ abstract contract PoolFixture is Test {
 
     function setUp() public virtual {
         vm.warp(GENESIS_TIME + 30 days);
+        splitter = new SplitterMock();
+        recipient = address(splitter);
         pool = new PoolHarness(GENESIS_TIME, SECONDS_PER_SLOT);
         pool.exposed_initializePool{value: SEED}(_params(), _defaults(), owner, registry);
         vm.deal(alice, 1_000_000 ether);
@@ -63,6 +68,28 @@ abstract contract PoolFixture is Test {
             minExitAge: (256 + 16) * EPOCH_SECONDS,
             exitRequestTimeout: (5 + 225) * EPOCH_SECONDS
         });
+    }
+
+    function _currentSlot() internal view returns (uint64) {
+        return uint64((block.timestamp - GENESIS_TIME) / SECONDS_PER_SLOT);
+    }
+
+    /// @dev A report at the current slot that changes nothing: same CL figures, no EL, no ids.
+    function _baseReport() internal view returns (IStakingPool.OracleReport memory r) {
+        r.refSlot = _currentSlot();
+        r.clBalanceGwei = pool.exposed_clBalanceGwei();
+        r.clProcessedDepositsGwei = pool.exposed_processedDepositsGwei();
+    }
+
+    function _submit(IStakingPool.OracleReport memory r) internal {
+        vm.prank(oracle);
+        pool.submitReport(r);
+    }
+
+    /// @dev Advances time and returns a base report at the new slot.
+    function _reportAfter(uint256 secondsLater) internal returns (IStakingPool.OracleReport memory) {
+        vm.warp(block.timestamp + secondsLater);
+        return _baseReport();
     }
 
     function _deposit(address account, uint256 amount) internal returns (uint256 shares) {

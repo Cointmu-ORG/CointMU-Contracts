@@ -90,14 +90,20 @@ abstract contract PoolShares is StakingPoolStorage, ReentrancyGuardTransient {
         l.params = defaults;
         l.nextRequestId = 1;
         l.lastReportTimestamp = uint64(block.timestamp);
+        l.lastRefSlot = _currentSlot();
 
         uint256 shares = _toShares(msg.value);
         if (shares == 0) revert ZeroShares();
         _mint(PoolConstants.DEAD_SHARES_HOLDER, shares);
         l.deadShares = shares;
         l.accountedBalance = msg.value;
-        l.highWaterMark = _sharePrice();
+        l.highWaterMark = _sharePriceCeil();
         emit Deposited(PoolConstants.DEAD_SHARES_HOLDER, msg.value, shares);
+    }
+
+    /// @dev Beacon slot of the current block, from the immutable genesis time and slot length.
+    function _currentSlot() internal view returns (uint64) {
+        return uint64((block.timestamp - GENESIS_TIME) / SECONDS_PER_SLOT);
     }
 
     function _mint(address to, uint256 shares) internal {
@@ -132,10 +138,14 @@ abstract contract PoolShares is StakingPoolStorage, ReentrancyGuardTransient {
         return Math.mulDiv(shares, _totalAssets() + 1, _layout().totalShares + PoolConstants.VIRTUAL_SHARES);
     }
 
-    /// @dev Wei per 1e18 shares, with the same offsets as the share math, rounded down.
-    function _sharePrice() internal view returns (uint256) {
+    /// @dev Wei per 1e18 shares, with the same offsets as the share math, rounded up. The
+    ///      high-water mark uses it, so a price only counts as above the mark when it truly is.
+    function _sharePriceCeil() internal view returns (uint256) {
         return Math.mulDiv(
-            _totalAssets() + 1, PoolConstants.PRICE_SCALE, _layout().totalShares + PoolConstants.VIRTUAL_SHARES
+            _totalAssets() + 1,
+            PoolConstants.PRICE_SCALE,
+            _layout().totalShares + PoolConstants.VIRTUAL_SHARES,
+            Math.Rounding.Ceil
         );
     }
 }

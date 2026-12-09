@@ -2,13 +2,13 @@
 pragma solidity 0.8.39;
 
 import {IStakingPoolRegistry} from "../../src/interfaces/IStakingPoolRegistry.sol";
-import {PoolWithdrawals} from "../../src/pool/PoolWithdrawals.sol";
+import {PoolReports} from "../../src/pool/PoolReports.sol";
 import {PoolDefaults, StakingPoolStorage} from "../../src/pool/StakingPoolStorage.sol";
 
 /// @dev Test-only concrete pool over the modules built so far. `exposed_*` functions set state
 ///      that later modules own. Functions of modules not built yet revert with NotBuiltYet; each
 ///      task deletes the stubs it implements, and Task 7 replaces this harness with StakingPool.
-contract PoolHarness is PoolWithdrawals {
+contract PoolHarness is PoolReports {
     error NotBuiltYet();
 
     constructor(uint64 genesisTime, uint64 secondsPerSlot) StakingPoolStorage(genesisTime, secondsPerSlot) {}
@@ -85,6 +85,51 @@ contract PoolHarness is PoolWithdrawals {
         return _layout().accountedBalance;
     }
 
+    function exposed_setAccountedBalance(uint256 value) external {
+        _layout().accountedBalance = value;
+    }
+
+    function exposed_mint(address account, uint256 shares) external {
+        _mint(account, shares);
+    }
+
+    function exposed_setHighWaterMark(uint256 value) external {
+        _layout().highWaterMark = value;
+    }
+
+    function exposed_sharePriceCeil() external view returns (uint256) {
+        return _sharePriceCeil();
+    }
+
+    function exposed_setParams(PoolDefaults calldata params) external {
+        _layout().params = params;
+    }
+
+    function exposed_setCommissionBps(uint16 bps) external {
+        _layout().commissionBps = bps;
+    }
+
+    function exposed_setCommissionRecipient(address value) external {
+        _layout().commissionRecipient = value;
+    }
+
+    function exposed_clBalanceGwei() external view returns (uint64) {
+        return _layout().clBalanceGwei;
+    }
+
+    function exposed_processedDepositsGwei() external view returns (uint64) {
+        return _layout().clProcessedDepositsGwei;
+    }
+
+    function exposed_lastRefSlot() external view returns (uint64) {
+        return _layout().lastRefSlot;
+    }
+
+    // Validator hooks: no validators before Task 5.
+    function _checkValidatorUpdates(OracleReport calldata) internal pure override {}
+
+    function _applyValidatorUpdates(OracleReport calldata) internal override {}
+
     // ---------------------------------------------------------------------------------------
     // Stubs for modules not built yet
     // ---------------------------------------------------------------------------------------
@@ -122,18 +167,6 @@ contract PoolHarness is PoolWithdrawals {
     }
 
     function triggerForcedExits(uint256, uint256) external payable {
-        revert NotBuiltYet();
-    }
-
-    function submitReport(OracleReport calldata) external pure {
-        revert NotBuiltYet();
-    }
-
-    function confirmHeldReport(OracleReport calldata) external pure {
-        revert NotBuiltYet();
-    }
-
-    function rejectHeldReport() external pure {
         revert NotBuiltYet();
     }
 
@@ -193,10 +226,6 @@ contract PoolHarness is PoolWithdrawals {
         revert NotBuiltYet();
     }
 
-    function heldReport() external pure returns (bytes32, uint64, uint64, bytes32) {
-        revert NotBuiltYet();
-    }
-
     function withdrawalCredentials() external pure returns (bytes32) {
         revert NotBuiltYet();
     }
@@ -238,10 +267,6 @@ contract PoolHarness is PoolWithdrawals {
     }
 
     function commissionRecipient() external pure returns (address) {
-        revert NotBuiltYet();
-    }
-
-    function highWaterMark() external pure returns (uint256) {
         revert NotBuiltYet();
     }
 
