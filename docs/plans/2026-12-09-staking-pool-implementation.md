@@ -6,7 +6,7 @@
 
 | | |
 |---|---|
-| Status | **Plan only. Waiting for maintainer ACC (section A) before any implementation code.** |
+| Status | **ACC by the maintainers on 2026-12-09:** A1–A3 and A5–A12 as proposed, A4 changed (see A4). Native execution. |
 | Date | 2026-12-09 |
 | Spec | [`docs/staking-pool-spec.md`](../staking-pool-spec.md), decisions D1 to D17 (final) |
 | ABI | [`src/interfaces/`](../../src/interfaces/) |
@@ -113,7 +113,7 @@ implementation starts only after the maintainers ACC this list (or change items)
 | A1 | OpenZeppelin version | `v5.6.1`, the newest release covered by a published OZ audit (see Dependencies) |
 | A2 | The oracle committee has no interface; `setParameter` has no error for an unknown name or a bad value | Add `src/interfaces/IOracleCommittee.sol` (Task 8) and two errors to `IStakingPool`: `UnknownParameter(bytes32 parameter)` and `InvalidParameter(bytes32 parameter, uint256 value)`. Both are **non-breaking ABI additions** (minor version) |
 | A3 | Who provides the 2-of-3 multisigs | An audited Safe created by the maintainers; contracts and scripts take its address. For the devnet: a Safe if the maintainers deploy one there, otherwise plain addresses supplied at deploy time, marked devnet-only |
-| A4 | Timelock delay on the devnet | 7 days on the devnet as well (the task brief: "TimelockController ≥ 7 days"). Spec 18.4's "1 h devnet timelocks" then covers only the commission increase timelock and `forcedExitDelay` (D2, D13). Trade-off: a parameter change during the rehearsal takes 7 days; the guardian still handles held reports at once (D17) |
+| A4 | Timelock delay on the devnet | **Changed by the maintainers:** the `TimelockController` delay is a deploy parameter. Devnet (19129): 1 hour (spec 18.4), so the rehearsal does not take a week per parameter change. Mainnet (1912): at least 7 days; the deploy logic refuses a shorter delay on chain 1912, with a test. The commission increase timelock and `forcedExitDelay` follow D2/D13 |
 | A5 | The pool cannot see activation or exit epochs | Measure on-chain from the pool's own timestamps: `MIN_EXIT_AGE` from `stake()`, default (256 + 16) epochs in seconds; `EXIT_REQUEST_TIMEOUT` from the last exit request, default (5 + 225) epochs in seconds (expected exit epoch + 1 frame, D13). `LOSS_CONFIRM_SLOTS` = 2 frames = 14 400 slots |
 | A6 | Spec 10.2 says "buffer after staking >= reserved + pending + target", but `bufferedAssets` already excludes `reservedAssets` | Rule for `stake` and `predeposit`: `bufferedAssets - amount >= pendingWithdrawalAssets + target`, so reserved CMU is not counted twice. `predeposit` follows the same rule (spec 6.2: only the excess may leave the buffer) |
 | A7 | Loss window after a MAX_RISE hold | `firstHeldRefSlot` carries over only when the replaced held report was also a MAX_LOSS hold; a loss always gets its own full window |
@@ -528,7 +528,9 @@ Failure modes the spec implies that are easy to miss. Each one has a named test 
   implementation, beacon, registry, splitter, committee }` (committee is zero when `oracle` is an
   EOA, the devnet case of D3). Order: timelock (deployer is temporary admin, grants
   `CANCELLER_ROLE` to the guardian, then renounces admin), implementation, beacon (owner
-  timelock), registry, splitter. It reverts when `timelockDelay < 7 days` (A4).
+  timelock), registry, splitter. On chain 1912 it reverts when `timelockDelay < 7 days`
+  (`TimelockDelayTooShort(delay, minimum)`, A4); tested with `vm.chainId(1912)` at 7 days − 1 s
+  (reverts) and 7 days (passes).
 
 - [ ] **Step 1: failing tests:**
   - Governance: after deploy, the deployer holds no timelock role; a parameter change through
@@ -560,10 +562,10 @@ Failure modes the spec implies that are easy to miss. Each one has a named test 
 - [ ] **Step 1: failing tests:** `test_refusesOtherChains` (`block.chainid != 19129` →
   `WrongChain(chainid)`); `test_dryRunOnLocalChain19129` (`vm.chainId(19129)`, mocks etched at the
   system addresses): the wiring matches `DeployConfig`, the deployer holds no role, the timelock
-  delay is ≥ 7 days.
+  delay is 1 hour (A4).
 - [ ] **Step 2:** implement: reads `DEVNET_GENESIS_TIME`, the multisig, treasury and oracle
   addresses from the environment (`vm.envAddress`, `vm.envUint`) and validates them (non-zero,
-  genesis time in the past); D13 devnet defaults (commission timelock 1 h, forced exit delay 1 h,
+  genesis time in the past); timelock delay 1 h (A4); D13 devnet defaults (commission timelock 1 h, forced exit delay 1 h,
   frame 225 epochs of 6 s slots, vetted key limit 16, A10); one EOA oracle (D3). The deployer
   key is never read from a file in the repo: the doc uses `forge script ... --account <keystore
   name>` with a Foundry keystore outside the repo.
@@ -574,7 +576,8 @@ Failure modes the spec implies that are easy to miss. Each one has a named test 
 
 ## Execution order and gates
 
-1. Maintainers ACC section A (or change it). No implementation code before that.
+1. Maintainers ACC section A (done 2026-12-09, A4 changed). If the pool implementation is over
+   24 KiB after Task 5, the library split is reported to the maintainers before it is done.
 2. PR 1 (Tasks 1–7) → review → merge.
 3. PR 2 (Tasks 8–9), PR 3 (Tasks 10–11), PR 4 (Task 12), each after the previous one merged.
 4. Running the deploy script: a separate task, after phase N on the devnet and a maintainer ACC.
