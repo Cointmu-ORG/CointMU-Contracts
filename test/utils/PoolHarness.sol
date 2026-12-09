@@ -2,13 +2,13 @@
 pragma solidity 0.8.39;
 
 import {IStakingPoolRegistry} from "../../src/interfaces/IStakingPoolRegistry.sol";
-import {PoolShares} from "../../src/pool/PoolShares.sol";
+import {PoolWithdrawals} from "../../src/pool/PoolWithdrawals.sol";
 import {PoolDefaults, StakingPoolStorage} from "../../src/pool/StakingPoolStorage.sol";
 
 /// @dev Test-only concrete pool over the modules built so far. `exposed_*` functions set state
 ///      that later modules own. Functions of modules not built yet revert with NotBuiltYet; each
 ///      task deletes the stubs it implements, and Task 7 replaces this harness with StakingPool.
-contract PoolHarness is PoolShares {
+contract PoolHarness is PoolWithdrawals {
     error NotBuiltYet();
 
     constructor(uint64 genesisTime, uint64 secondsPerSlot) StakingPoolStorage(genesisTime, secondsPerSlot) {}
@@ -55,17 +55,39 @@ contract PoolHarness is PoolShares {
         _layout().minDeposit = value;
     }
 
+    function exposed_setReportsPaused(bool isPaused) external {
+        _layout().reportsPaused = isPaused;
+    }
+
+    function exposed_finalizeUpTo(uint256 upToId) external {
+        _finalizeUpTo(upToId);
+    }
+
+    /// @dev Moves buffered CMU to the CL balance, as if staked and processed.
+    function exposed_moveBufferToCl(uint256 amount) external {
+        _layout().accountedBalance -= amount;
+        _layout().clBalanceGwei += uint64(amount / 1e9);
+    }
+
+    function exposed_escrowedShares(address account) external view returns (uint256) {
+        return _layout().escrowedShares[account];
+    }
+
+    function exposed_pendingWithdrawalAssets() external view returns (uint256) {
+        return _layout().pendingWithdrawalAssets;
+    }
+
+    function exposed_reservedAssets() external view returns (uint256) {
+        return _layout().reservedAssets;
+    }
+
+    function exposed_accountedBalance() external view returns (uint256) {
+        return _layout().accountedBalance;
+    }
+
     // ---------------------------------------------------------------------------------------
     // Stubs for modules not built yet
     // ---------------------------------------------------------------------------------------
-
-    function requestWithdraw(uint256) external pure returns (uint256) {
-        revert NotBuiltYet();
-    }
-
-    function claim(uint256) external pure returns (uint256) {
-        revert NotBuiltYet();
-    }
 
     function addValidators(bytes[] calldata, bytes[] calldata) external pure {
         revert NotBuiltYet();
@@ -152,26 +174,6 @@ contract PoolHarness is PoolShares {
     }
 
     function positionOf(address) external pure returns (Position memory) {
-        revert NotBuiltYet();
-    }
-
-    function getWithdrawalRequest(uint256) external pure returns (WithdrawalRequest memory) {
-        revert NotBuiltYet();
-    }
-
-    function withdrawalRequestIdsOf(address, uint256, uint256) external pure returns (uint256[] memory, uint256) {
-        revert NotBuiltYet();
-    }
-
-    function lastFinalizedRequestId() external pure returns (uint256) {
-        revert NotBuiltYet();
-    }
-
-    function lastFinalizedCumulativeMaxAssets() external pure returns (uint256) {
-        revert NotBuiltYet();
-    }
-
-    function nextRequestId() external pure returns (uint256) {
         revert NotBuiltYet();
     }
 
