@@ -1,0 +1,141 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.39;
+
+import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {IStakingPool} from "../interfaces/IStakingPool.sol";
+import {IStakingPoolRegistry} from "../interfaces/IStakingPoolRegistry.sol";
+import {PoolConstants} from "./PoolConstants.sol";
+import {PoolDefaults, StakingPoolStorage} from "./StakingPoolStorage.sol";
+
+/// @title PoolShares
+/// @notice Share math, totalAssets and deposits (spec 4, 5.2). Every conversion rounds down, in
+///         favour of the pool (spec 4.2). There is no receive(): CMU sent without `deposit()`
+///         reverts, while beacon withdrawals and fee-recipient payouts still arrive (they run no
+///         code) and are recognised only through an oracle report.
+abstract contract PoolShares is StakingPoolStorage, ReentrancyGuardTransient {
+    /// @inheritdoc IStakingPool
+    function deposit() external payable nonReentrant returns (uint256 shares) {
+        Layout storage l = _layout();
+        if (l.depositsPaused) revert DepositsPaused();
+        if (l.heldReportHash != bytes32(0)) revert ReportIsHeld(l.heldRefSlot);
+        if (msg.value < l.minDeposit) revert DepositTooSmall(msg.value, l.minDeposit);
+        shares = _toShares(msg.value);
+        if (shares == 0) revert ZeroShares();
+
+        _mint(msg.sender, shares);
+        l.accountedBalance += msg.value;
+        l.costBasis[msg.sender] += msg.value;
+        emit Deposited(msg.sender, msg.value, shares);
+    }
+
+    /// @inheritdoc IStakingPool
+    function totalAssets() external view returns (uint256) {
+        return _totalAssets();
+    }
+
+    /// @inheritdoc IStakingPool
+    function totalShares() external view returns (uint256) {
+        return _layout().totalShares;
+    }
+
+    /// @inheritdoc IStakingPool
+    function sharesOf(address account) external view returns (uint256) {
+        return _layout().shares[account];
+    }
+
+    /// @inheritdoc IStakingPool
+    function convertToAssets(uint256 shares) external view returns (uint256) {
+        return _toAssets(shares);
+    }
+
+    /// @inheritdoc IStakingPool
+    function convertToShares(uint256 assets) external view returns (uint256) {
+        return _toShares(assets);
+    }
+
+    /// @inheritdoc IStakingPool
+    function minDeposit() external view returns (uint256) {
+        return _layout().minDeposit;
+    }
+
+    /// @inheritdoc IStakingPool
+    function deadShares() external view returns (uint256) {
+        return _layout().deadShares;
+    }
+
+    /// @inheritdoc IStakingPool
+    function virtualShares() external pure returns (uint256) {
+        return PoolConstants.VIRTUAL_SHARES;
+    }
+
+    /// @dev Stores the creation arguments and mints the seed (msg.value) as dead shares.
+    ///      Argument checks live in the public initializer.
+    function _initializePool(
+        IStakingPoolRegistry.PoolParams calldata params,
+        PoolDefaults calldata defaults,
+        address owner_,
+        address registry_
+    ) internal {
+        Layout storage l = _layout();
+        l.registry = registry_;
+        l.owner = owner_;
+        l.operator = params.operator;
+        l.oracle = params.oracle;
+        l.guardian = params.guardian;
+        l.commissionRecipient = params.commissionRecipient;
+        l.name = params.name;
+        l.commissionBps = params.commissionBps;
+        l.minDeposit = params.minDeposit;
+        l.params = defaults;
+        l.nextRequestId = 1;
+        l.lastReportTimestamp = uint64(block.timestamp);
+
+        uint256 shares = _toShares(msg.value);
+        if (shares == 0) revert ZeroShares();
+        _mint(PoolConstants.DEAD_SHARES_HOLDER, shares);
+        l.deadShares = shares;
+        l.accountedBalance = msg.value;
+        l.highWaterMark = _sharePrice();
+        emit Deposited(PoolConstants.DEAD_SHARES_HOLDER, msg.value, shares);
+    }
+
+    function _mint(address to, uint256 shares) internal {
+        Layout storage l = _layout();
+        l.shares[to] += shares;
+        l.totalShares += shares;
+    }
+
+    /// @dev Unstaked CMU not reserved for finalized tickets.
+    function _bufferedAssets() internal view returns (uint256) {
+        Layout storage l = _layout();
+        return l.accountedBalance - l.reservedAssets;
+    }
+
+    /// @dev Sent to the deposit contract, not yet processed by the beacon chain, in wei.
+    function _inFlightAssets() internal view returns (uint256) {
+        Layout storage l = _layout();
+        return uint256(l.totalDepositedGwei - l.clProcessedDepositsGwei) * PoolConstants.WEI_PER_GWEI;
+    }
+
+    function _totalAssets() internal view returns (uint256) {
+        return _bufferedAssets() + uint256(_layout().clBalanceGwei) * PoolConstants.WEI_PER_GWEI + _inFlightAssets();
+    }
+
+    /// @dev assets × (S + V) / (A + 1), rounded down.
+    function _toShares(uint256 assets) internal view returns (uint256) {
+        return Math.mulDiv(assets, _layout().totalShares + PoolConstants.VIRTUAL_SHARES, _totalAssets() + 1);
+    }
+
+    /// @dev shares × (A + 1) / (S + V), rounded down.
+    function _toAssets(uint256 shares) internal view returns (uint256) {
+        return Math.mulDiv(shares, _totalAssets() + 1, _layout().totalShares + PoolConstants.VIRTUAL_SHARES);
+    }
+
+    /// @dev Wei per 1e18 shares, with the same offsets as the share math, rounded down.
+    function _sharePrice() internal view returns (uint256) {
+        return Math.mulDiv(
+            _totalAssets() + 1, PoolConstants.PRICE_SCALE, _layout().totalShares + PoolConstants.VIRTUAL_SHARES
+        );
+    }
+}

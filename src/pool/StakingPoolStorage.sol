@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.39;
+
+import {IStakingPool} from "../interfaces/IStakingPool.sol";
+
+/// @notice Owner parameters a pool starts with (D13), set by the registry at creation. All but
+///         `commissionTimelock` can be changed later with `setParameter`.
+struct PoolDefaults {
+    /// Delay before a commission increase applies, in seconds (D2). Fixed per pool (plan A9).
+    uint64 commissionTimelock;
+    /// Age of the oldest pending request before anyone may force exits, in seconds.
+    uint64 forcedExitDelay;
+    uint16 bufferTargetBps;
+    /// Most keys the operator may ever add.
+    uint32 vettedKeyLimit;
+    uint16 maxRewardAprBps;
+    uint16 maxLossBps;
+    /// Longest time a single report's rise bound counts, in seconds.
+    uint64 maxReportGap;
+    /// Slots after the first held loss before a confirming report may apply it.
+    uint64 lossConfirmSlots;
+    /// Time since `stake()` before the forced path may exit a validator, in seconds (plan A5).
+    uint64 minExitAge;
+    /// Time since the last exit request before the oracle may report it dropped, in seconds.
+    uint64 exitRequestTimeout;
+}
+
+/// @title StakingPoolStorage
+/// @notice All pool state in one ERC-7201 namespace, so beacon upgrades can append safely.
+abstract contract StakingPoolStorage is IStakingPool {
+    /// @dev keccak256(abi.encode(uint256(keccak256("cointmu.storage.StakingPool")) - 1)) & ~bytes32(uint256(0xff))
+    bytes32 internal constant STORAGE_SLOT = 0xe1bce5058648656ad90f5c50221bcaaa99cea97653bbc030fd18a5d97b419c00;
+
+    /// @notice Beacon genesis time and slot length, for the report's future-slot check.
+    uint64 internal immutable GENESIS_TIME;
+    uint64 internal immutable SECONDS_PER_SLOT;
+
+    /// @custom:storage-location erc7201:cointmu.storage.StakingPool
+    struct Layout {
+        // Roles and identity.
+        address registry;
+        address owner;
+        address operator;
+        address oracle;
+        address guardian;
+        address commissionRecipient;
+        string name;
+        // Shares. `shares` holds free shares; escrowed shares sit in `escrowedShares`.
+        uint256 totalShares;
+        uint256 deadShares;
+        mapping(address account => uint256) shares;
+        mapping(address account => uint256) escrowedShares;
+        mapping(address account => uint256) costBasis;
+        // Accounting (spec 5.2).
+        uint256 accountedBalance;
+        uint256 reservedAssets;
+        uint64 clBalanceGwei;
+        uint64 totalDepositedGwei;
+        uint64 clProcessedDepositsGwei;
+        uint64 lastRefSlot;
+        uint64 lastReportTimestamp;
+        uint256 highWaterMark;
+        // Commission.
+        uint16 commissionBps;
+        uint16 pendingCommissionBps;
+        uint64 pendingCommissionEta;
+        // Parameters and pauses.
+        uint256 minDeposit;
+        PoolDefaults params;
+        bool depositsPaused;
+        bool reportsPaused;
+        // Held report (spec 5.5).
+        bytes32 heldReportHash;
+        uint64 heldRefSlot;
+        uint64 firstHeldRefSlot;
+        bytes32 heldReason;
+        // Withdrawal queue (spec 6).
+        mapping(uint256 requestId => WithdrawalRequest) requests;
+        mapping(address account => uint256[]) requestIdsOf;
+        uint256 nextRequestId;
+        uint256 lastFinalizedRequestId;
+        uint256 lastFinalizedCumulativeMaxAssets;
+        uint256 cumulativeMaxAssets;
+        uint256 pendingWithdrawalAssets;
+        // Validators (spec 10).
+        Validator[] validators;
+        mapping(uint256 validatorId => bytes) signatures;
+        mapping(bytes32 pubkeyHash => bool) isPubkeyUsed;
+        uint32 stakedValidators;
+        uint32 pendingValidators;
+        uint32 exitingValidators;
+    }
+
+    constructor(uint64 genesisTime, uint64 secondsPerSlot) {
+        if (secondsPerSlot == 0) revert ZeroAmount();
+        GENESIS_TIME = genesisTime;
+        SECONDS_PER_SLOT = secondsPerSlot;
+    }
+
+    function _layout() internal pure returns (Layout storage l) {
+        assembly ("memory-safe") {
+            l.slot := STORAGE_SLOT
+        }
+    }
+}
