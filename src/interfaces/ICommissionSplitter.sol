@@ -115,7 +115,7 @@ interface ICommissionSplitter {
 
     /// @notice Sets the treasury for commission minted after this call. Shares attributed to
     ///         the old treasury stay its own. Owner only.
-    function setTreasury(address treasury) external;
+    function setTreasury(address newTreasury) external;
 
     // ---------------------------------------------------------------------------------------
     // Views

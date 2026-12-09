@@ -12,8 +12,11 @@ withdrawal credentials.
 ## Layout
 
 ```
-docs/            specs (start with docs/staking-pool-spec.md)
+docs/            specs (start with docs/staking-pool-spec.md) and plans
 src/interfaces/  Solidity interfaces (the public ABI)
+src/             contracts (work in progress, unaudited)
+test/            Foundry tests
+lib/             pinned dependencies (git submodules): OpenZeppelin Contracts v5.6.1, forge-std v1.17.0
 foundry.toml     Foundry config with the pinned compiler
 ```
 
@@ -22,8 +25,13 @@ foundry.toml     Foundry config with the pinned compiler
 Requires [Foundry](https://book.getfoundry.sh/). `forge` downloads the pinned compiler itself.
 
 ```bash
+git submodule update --init --recursive
 forge build
+forge test
+forge coverage --no-match-coverage '(test|script)/'
 ```
+
+CI also runs slither `0.11.6` (see [docs/static-analysis.md](docs/static-analysis.md)).
 
 | Setting | Value | Why |
 |---|---|---|
