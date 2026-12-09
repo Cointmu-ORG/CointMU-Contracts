@@ -3,6 +3,7 @@ pragma solidity 0.8.39;
 
 import {IStakingPoolRegistry} from "../../src/interfaces/IStakingPoolRegistry.sol";
 import {PoolValidators} from "../../src/pool/PoolValidators.sol";
+import {ValidatorState} from "../../src/pool/ValidatorState.sol";
 import {PoolDefaults, StakingPoolStorage} from "../../src/pool/StakingPoolStorage.sol";
 
 /// @dev Test-only concrete pool over the modules built so far. `exposed_*` functions set state
@@ -136,7 +137,7 @@ contract PoolHarness is PoolValidators {
     }
 
     function exposed_setValidatorStatus(uint256 validatorId, ValidatorStatus status) external {
-        _setStatus(validatorId, status);
+        ValidatorState.setStatus(_layout(), validatorId, status);
     }
 
     function exposed_stakedAt(uint256 validatorId) external view returns (uint64) {

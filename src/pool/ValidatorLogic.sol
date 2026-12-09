@@ -1,0 +1,214 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.39;
+
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {IStakingPool} from "../interfaces/IStakingPool.sol";
+import {DepositData, IDepositContract} from "./DepositData.sol";
+import {PoolConstants} from "./PoolConstants.sol";
+import {StakingPoolStorage} from "./StakingPoolStorage.sol";
+import {ValidatorState} from "./ValidatorState.sol";
+
+/// @title ValidatorLogic
+/// @notice Validator keys, beacon deposits and the validator part of oracle reports (spec 10).
+/// @dev External library, linked into the pool implementation and reached by DELEGATECALL, so
+///      it runs on the pool's storage and balance. It has no storage of its own: every state
+///      change goes through the pool's ERC-7201 `Layout`, passed by reference. Solidity's call
+///      protection makes a direct CALL to a state-changing function revert. Access control and
+///      pause checks stay in the pool (PoolValidators).
+library ValidatorLogic {
+    using ValidatorState for StakingPoolStorage.Layout;
+
+    /// @notice Stores new keys (spec 10.1). The caller checked role and pause.
+    function addValidators(StakingPoolStorage.Layout storage l, bytes[] calldata pubkeys, bytes[] calldata signatures)
+        external
+    {
+        uint256 count = pubkeys.length;
+        if (count == 0) revert IStakingPool.ZeroAmount();
+        if (signatures.length != count) revert IStakingPool.InvalidKeyData(Math.min(count, signatures.length));
+        uint256 limit = l.params.vettedKeyLimit;
+        if (l.validators.length + count > limit) revert IStakingPool.VettedKeyLimitExceeded(limit);
+        for (uint256 i; i < count; ++i) {
+            _addValidator(l, i, pubkeys[i], signatures[i]);
+        }
+    }
+
+    /// @notice Marks Registered keys Invalid.
+    function removeValidators(StakingPoolStorage.Layout storage l, uint256[] calldata validatorIds) external {
+        for (uint256 i; i < validatorIds.length; ++i) {
+            uint256 id = validatorIds[i];
+            l.requireStatus(id, IStakingPool.ValidatorStatus.Registered);
+            l.setStatus(id, IStakingPool.ValidatorStatus.Invalid);
+            emit IStakingPool.ValidatorInvalidated(id, l.validators[id].pubkey);
+        }
+    }
+
+    /// @notice Sends the 1 CMU pre-deposit for each Registered key. The caller checked the buffer.
+    function predeposit(StakingPoolStorage.Layout storage l, uint256[] calldata validatorIds) external {
+        for (uint256 i; i < validatorIds.length; ++i) {
+            uint256 id = validatorIds[i];
+            l.requireStatus(id, IStakingPool.ValidatorStatus.Registered);
+            l.setStatus(id, IStakingPool.ValidatorStatus.Predeposited);
+            _beaconDeposit(l, id, PoolConstants.PREDEPOSIT_GWEI, true);
+        }
+    }
+
+    /// @notice Tops each Confirmed key up to 32 CMU. The caller checked the buffer.
+    function stake(StakingPoolStorage.Layout storage l, uint256[] calldata validatorIds, uint64 topUpGwei) external {
+        for (uint256 i; i < validatorIds.length; ++i) {
+            uint256 id = validatorIds[i];
+            l.requireStatus(id, IStakingPool.ValidatorStatus.Confirmed);
+            l.setStatus(id, IStakingPool.ValidatorStatus.Staked);
+            l.stakedAt[id] = uint64(block.timestamp);
+            _beaconDeposit(l, id, topUpGwei, false);
+        }
+    }
+
+    /// @notice Rejects a report whose validator lists are unsorted, overlap, name unknown ids or
+    ///         ids in a status the transition does not allow (plan Task 4 ruling).
+    function checkUpdates(StakingPoolStorage.Layout storage l, IStakingPool.OracleReport calldata r) external view {
+        _checkList(
+            l,
+            r.confirmedValidatorIds,
+            IStakingPool.ValidatorStatus.Predeposited,
+            IStakingPool.ValidatorStatus.Predeposited
+        );
+        _checkList(
+            l,
+            r.invalidValidatorIds,
+            IStakingPool.ValidatorStatus.Predeposited,
+            IStakingPool.ValidatorStatus.Predeposited
+        );
+        _checkList(
+            l, r.exitedValidatorIds, IStakingPool.ValidatorStatus.Staked, IStakingPool.ValidatorStatus.ExitRequested
+        );
+        _checkList(
+            l,
+            r.droppedExitValidatorIds,
+            IStakingPool.ValidatorStatus.ExitRequested,
+            IStakingPool.ValidatorStatus.ExitRequested
+        );
+        _checkDisjoint(l, r.confirmedValidatorIds, r.invalidValidatorIds);
+        _checkDisjoint(l, r.exitedValidatorIds, r.droppedExitValidatorIds);
+
+        for (uint256 i; i < r.droppedExitValidatorIds.length; ++i) {
+            uint256 id = r.droppedExitValidatorIds[i];
+            if (block.timestamp < l.validators[id].updatedAt + l.params.exitRequestTimeout) {
+                revert IStakingPool.ReportOutOfBounds(
+                    PoolConstants.CHECK_VALIDATOR_STATUS, id, uint256(IStakingPool.ValidatorStatus.ExitRequested)
+                );
+            }
+        }
+    }
+
+    /// @notice Applies the status changes of a checked report.
+    function applyUpdates(StakingPoolStorage.Layout storage l, IStakingPool.OracleReport calldata r) external {
+        IStakingPool.Validator[] storage all = l.validators;
+        for (uint256 i; i < r.confirmedValidatorIds.length; ++i) {
+            uint256 id = r.confirmedValidatorIds[i];
+            l.setStatus(id, IStakingPool.ValidatorStatus.Confirmed);
+            emit IStakingPool.ValidatorConfirmed(id, all[id].pubkey);
+        }
+        for (uint256 i; i < r.invalidValidatorIds.length; ++i) {
+            uint256 id = r.invalidValidatorIds[i];
+            l.setStatus(id, IStakingPool.ValidatorStatus.Invalid);
+            emit IStakingPool.ValidatorInvalidated(id, all[id].pubkey);
+        }
+        for (uint256 i; i < r.exitedValidatorIds.length; ++i) {
+            uint256 id = r.exitedValidatorIds[i];
+            l.setStatus(id, IStakingPool.ValidatorStatus.Exited);
+            emit IStakingPool.ValidatorExited(id, all[id].pubkey);
+        }
+        for (uint256 i; i < r.droppedExitValidatorIds.length; ++i) {
+            uint256 id = r.droppedExitValidatorIds[i];
+            l.setStatus(id, IStakingPool.ValidatorStatus.Staked);
+            emit IStakingPool.ValidatorExitDropped(id, all[id].pubkey);
+        }
+    }
+
+    function _addValidator(
+        StakingPoolStorage.Layout storage l,
+        uint256 index,
+        bytes calldata pubkey,
+        bytes calldata signature
+    ) private {
+        if (pubkey.length != PoolConstants.PUBKEY_LENGTH || signature.length != PoolConstants.SIGNATURE_LENGTH) {
+            revert IStakingPool.InvalidKeyData(index);
+        }
+        bytes32 pubkeyHash = keccak256(pubkey);
+        if (l.isPubkeyUsed[pubkeyHash]) revert IStakingPool.DuplicatePubkey(pubkey);
+        l.isPubkeyUsed[pubkeyHash] = true;
+
+        uint256 id = l.validators.length;
+        l.validators
+            .push(
+                IStakingPool.Validator({
+                    pubkey: pubkey,
+                    status: IStakingPool.ValidatorStatus.Registered,
+                    depositedGwei: 0,
+                    updatedAt: uint64(block.timestamp)
+                })
+            );
+        l.signatures[id] = signature;
+        ++l.pendingValidators;
+        emit IStakingPool.ValidatorAdded(id, pubkey);
+    }
+
+    /// @dev Sends `amountGwei` to the deposit contract with credentials and root built here.
+    function _beaconDeposit(StakingPoolStorage.Layout storage l, uint256 id, uint64 amountGwei, bool isPredeposit)
+        private
+    {
+        IStakingPool.Validator storage v = l.validators[id];
+        uint256 value = uint256(amountGwei) * PoolConstants.WEI_PER_GWEI;
+        l.accountedBalance -= value;
+        l.totalDepositedGwei += amountGwei;
+        v.depositedGwei += amountGwei;
+
+        bytes memory pubkey = v.pubkey;
+        bytes memory signature = l.signatures[id];
+        bytes32 credentials = DepositData.credentials(address(this));
+        bytes32 root = DepositData.dataRoot(pubkey, credentials, signature, amountGwei);
+        emit IStakingPool.ValidatorDeposited(id, pubkey, amountGwei, isPredeposit);
+        IDepositContract(PoolConstants.DEPOSIT_CONTRACT).deposit{value: value}(
+            pubkey, abi.encodePacked(credentials), signature, root
+        );
+    }
+
+    /// @dev Ids strictly increasing (so no duplicates), each known and in an allowed status.
+    function _checkList(
+        StakingPoolStorage.Layout storage l,
+        uint256[] calldata ids,
+        IStakingPool.ValidatorStatus allowed,
+        IStakingPool.ValidatorStatus alsoAllowed
+    ) private view {
+        IStakingPool.Validator[] storage all = l.validators;
+        for (uint256 i; i < ids.length; ++i) {
+            uint256 id = ids[i];
+            if (i > 0 && id <= ids[i - 1]) {
+                revert IStakingPool.ReportOutOfBounds(PoolConstants.CHECK_VALIDATOR_ORDER, id, ids[i - 1]);
+            }
+            if (id >= all.length) revert IStakingPool.UnknownValidator(id);
+            IStakingPool.ValidatorStatus status = all[id].status;
+            if (status != allowed && status != alsoAllowed) {
+                revert IStakingPool.ReportOutOfBounds(PoolConstants.CHECK_VALIDATOR_STATUS, id, uint256(status));
+            }
+        }
+    }
+
+    /// @dev Two sorted lists must not share an id: one validator cannot take two transitions.
+    function _checkDisjoint(StakingPoolStorage.Layout storage l, uint256[] calldata a, uint256[] calldata b)
+        private
+        view
+    {
+        uint256 i;
+        uint256 j;
+        while (i < a.length && j < b.length) {
+            if (a[i] == b[j]) {
+                revert IStakingPool.ReportOutOfBounds(
+                    PoolConstants.CHECK_VALIDATOR_STATUS, a[i], uint256(l.validators[a[i]].status)
+                );
+            }
+            if (a[i] < b[j]) ++i;
+            else ++j;
+        }
+    }
+}
