@@ -2,13 +2,13 @@
 pragma solidity 0.8.39;
 
 import {IStakingPoolRegistry} from "../../src/interfaces/IStakingPoolRegistry.sol";
-import {PoolReports} from "../../src/pool/PoolReports.sol";
+import {PoolValidators} from "../../src/pool/PoolValidators.sol";
 import {PoolDefaults, StakingPoolStorage} from "../../src/pool/StakingPoolStorage.sol";
 
 /// @dev Test-only concrete pool over the modules built so far. `exposed_*` functions set state
 ///      that later modules own. Functions of modules not built yet revert with NotBuiltYet; each
 ///      task deletes the stubs it implements, and Task 7 replaces this harness with StakingPool.
-contract PoolHarness is PoolReports {
+contract PoolHarness is PoolValidators {
     error NotBuiltYet();
 
     constructor(uint64 genesisTime, uint64 secondsPerSlot) StakingPoolStorage(genesisTime, secondsPerSlot) {}
@@ -125,30 +125,27 @@ contract PoolHarness is PoolReports {
         return _layout().lastRefSlot;
     }
 
-    // Validator hooks: no validators before Task 5.
-    function _checkValidatorUpdates(OracleReport calldata) internal pure override {}
+    function exposed_validatorCounts() external view returns (uint32 staked, uint32 pending, uint32 exiting) {
+        Layout storage l = _layout();
+        return (l.stakedValidators, l.pendingValidators, l.exitingValidators);
+    }
 
-    function _applyValidatorUpdates(OracleReport calldata) internal override {}
+    function exposed_setHeld(bytes32 reportHash, uint64 refSlot) external {
+        _layout().heldReportHash = reportHash;
+        _layout().heldRefSlot = refSlot;
+    }
+
+    function exposed_setValidatorStatus(uint256 validatorId, ValidatorStatus status) external {
+        _setStatus(validatorId, status);
+    }
+
+    function exposed_stakedAt(uint256 validatorId) external view returns (uint64) {
+        return _layout().stakedAt[validatorId];
+    }
 
     // ---------------------------------------------------------------------------------------
     // Stubs for modules not built yet
     // ---------------------------------------------------------------------------------------
-
-    function addValidators(bytes[] calldata, bytes[] calldata) external pure {
-        revert NotBuiltYet();
-    }
-
-    function removeValidators(uint256[] calldata) external pure {
-        revert NotBuiltYet();
-    }
-
-    function predeposit(uint256[] calldata) external pure {
-        revert NotBuiltYet();
-    }
-
-    function stake(uint256[] calldata) external pure {
-        revert NotBuiltYet();
-    }
 
     function requestValidatorExits(uint256[] calldata, uint256) external payable {
         revert NotBuiltYet();
@@ -223,26 +220,6 @@ contract PoolHarness is PoolReports {
     }
 
     function exitRequestFee() external pure returns (uint256) {
-        revert NotBuiltYet();
-    }
-
-    function withdrawalCredentials() external pure returns (bytes32) {
-        revert NotBuiltYet();
-    }
-
-    function stakePerValidatorGwei() external pure returns (uint64) {
-        revert NotBuiltYet();
-    }
-
-    function validatorCount() external pure returns (uint256) {
-        revert NotBuiltYet();
-    }
-
-    function getValidator(uint256) external pure returns (Validator memory) {
-        revert NotBuiltYet();
-    }
-
-    function getValidators(uint256, uint256) external pure returns (Validator[] memory) {
         revert NotBuiltYet();
     }
 

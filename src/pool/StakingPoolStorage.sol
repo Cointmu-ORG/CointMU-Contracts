@@ -86,6 +86,8 @@ abstract contract StakingPoolStorage is IStakingPool {
         Validator[] validators;
         mapping(uint256 validatorId => bytes) signatures;
         mapping(bytes32 pubkeyHash => bool) isPubkeyUsed;
+        /// Time of `stake()`, kept when a dropped exit returns the validator to Staked (plan A5).
+        mapping(uint256 validatorId => uint64) stakedAt;
         uint32 stakedValidators;
         uint32 pendingValidators;
         uint32 exitingValidators;

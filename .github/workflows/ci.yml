@@ -53,7 +53,9 @@ jobs:
         run: forge fmt --check
 
       - name: Build
-        run: forge build --sizes
+        # The EIP-170 size gate applies to deployable contracts in src/. Test helpers (such as the
+        # pool test harness) are compiled by the test step and may be larger.
+        run: forge build --sizes --skip './test/**' --skip './script/**'
 
       - name: Check compiler and EVM version of the artifacts
         run: |

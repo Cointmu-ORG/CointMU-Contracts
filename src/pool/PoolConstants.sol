@@ -55,4 +55,5 @@ library PoolConstants {
     bytes32 internal constant CHECK_PROCESSED_DEPOSITS = keccak256("PROCESSED_DEPOSITS");
     bytes32 internal constant CHECK_EL_RECEIVED = keccak256("EL_RECEIVED");
     bytes32 internal constant CHECK_VALIDATOR_STATUS = keccak256("VALIDATOR_STATUS");
+    bytes32 internal constant CHECK_VALIDATOR_ORDER = keccak256("VALIDATOR_ORDER");
 }

@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.39;
 
-import {Test} from "forge-std/Test.sol";
 import {IStakingPool} from "../../src/interfaces/IStakingPool.sol";
 import {IStakingPoolRegistry} from "../../src/interfaces/IStakingPoolRegistry.sol";
 import {PoolDefaults} from "../../src/pool/StakingPoolStorage.sol";
 import {SplitterMock} from "../mocks/SplitterMock.sol";
 import {PoolHarness} from "./PoolHarness.sol";
+import {SystemContracts} from "./SystemContracts.sol";
 
 /// @dev Deploys a PoolHarness with D13 defaults and a 1 CMU seed. Tests set state the later
 ///      tasks own through the harness's exposed_* functions.
-abstract contract PoolFixture is Test {
+abstract contract PoolFixture is SystemContracts {
     uint64 internal constant GENESIS_TIME = 1_700_000_000;
     uint64 internal constant SECONDS_PER_SLOT = 6;
     uint64 internal constant EPOCH_SECONDS = 32 * SECONDS_PER_SLOT;
@@ -34,6 +34,7 @@ abstract contract PoolFixture is Test {
 
     function setUp() public virtual {
         vm.warp(GENESIS_TIME + 30 days);
+        _installDepositContract();
         splitter = new SplitterMock();
         recipient = address(splitter);
         pool = new PoolHarness(GENESIS_TIME, SECONDS_PER_SLOT);
@@ -90,6 +91,33 @@ abstract contract PoolFixture is Test {
     function _reportAfter(uint256 secondsLater) internal returns (IStakingPool.OracleReport memory) {
         vm.warp(block.timestamp + secondsLater);
         return _baseReport();
+    }
+
+    /// @dev `count` distinct keys with well-formed lengths (48-byte pubkeys, 96-byte signatures).
+    function _keys(uint256 count, uint256 salt)
+        internal
+        pure
+        returns (bytes[] memory pubkeys, bytes[] memory signatures)
+    {
+        pubkeys = new bytes[](count);
+        signatures = new bytes[](count);
+        for (uint256 i; i < count; ++i) {
+            bytes32 a = keccak256(abi.encode(salt, i));
+            pubkeys[i] = abi.encodePacked(a, bytes16(keccak256(abi.encode(a))));
+            signatures[i] = abi.encodePacked(a, keccak256(abi.encode(a, 1)), keccak256(abi.encode(a, 2)));
+        }
+    }
+
+    function _ids(uint256 first, uint256 count) internal pure returns (uint256[] memory ids) {
+        ids = new uint256[](count);
+        for (uint256 i; i < count; ++i) {
+            ids[i] = first + i;
+        }
+    }
+
+    function _one(uint256 id) internal pure returns (uint256[] memory ids) {
+        ids = new uint256[](1);
+        ids[0] = id;
     }
 
     function _deposit(address account, uint256 amount) internal returns (uint256 shares) {
