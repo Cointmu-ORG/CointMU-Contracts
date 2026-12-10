@@ -45,6 +45,12 @@ library PoolConstants {
     bytes32 internal constant PARAM_FORCED_EXIT_DELAY = keccak256("FORCED_EXIT_DELAY");
     bytes32 internal constant PARAM_MIN_EXIT_AGE = keccak256("MIN_EXIT_AGE");
     bytes32 internal constant PARAM_EXIT_REQUEST_TIMEOUT = keccak256("EXIT_REQUEST_TIMEOUT");
+    /// Not settable (fixed per pool, plan A9); only names the value in InvalidParameter at init.
+    bytes32 internal constant PARAM_COMMISSION_TIMELOCK = keccak256("COMMISSION_TIMELOCK");
+
+    /// Largest duration (seconds) or slot count a parameter may hold, about 136 years. These
+    /// values are added to uint64 timestamps and slots; the cap keeps those sums from overflowing.
+    uint256 internal constant MAX_DURATION = type(uint32).max;
 
     // Reasons of ReportHeld.
     bytes32 internal constant REASON_MAX_RISE = keccak256("MAX_RISE");

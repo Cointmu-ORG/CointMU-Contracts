@@ -173,6 +173,19 @@ contract PoolGovernanceTest is PoolFixture {
         pool.setParameter(keccak256("MIN_DEPOSIT"), 1 ether);
     }
 
+    /// @dev Durations and slot counts are added to uint64 timestamps and slots; a value above
+    ///      type(uint32).max (about 136 years) could overflow those sums and brick reports or exits.
+    function test_setParameter_capsDurationsAtUint32() public {
+        string[5] memory names =
+            ["MAX_REPORT_GAP", "FORCED_EXIT_DELAY", "LOSS_CONFIRM_SLOTS", "MIN_EXIT_AGE", "EXIT_REQUEST_TIMEOUT"];
+        uint256 cap = type(uint32).max;
+        for (uint256 i; i < names.length; ++i) {
+            _expectInvalid(names[i], cap + 1);
+            vm.prank(owner);
+            pool.setParameter(keccak256(bytes(names[i])), cap);
+        }
+    }
+
     function _expectInvalid(string memory name, uint256 value) internal {
         bytes32 id = keccak256(bytes(name));
         vm.prank(owner);

@@ -109,8 +109,9 @@ abstract contract PoolGovernance is PoolExits {
         if (msg.sender != _layout().owner) revert Unauthorized(msg.sender);
     }
 
-    /// @dev Checks a parameter value: bps at most 10 000, each value fits its storage type,
-    ///      and the minimum deposit, report gap and forced-exit delay are not zero.
+    /// @dev Checks a parameter value: bps at most 10 000, durations and slot counts at most
+    ///      MAX_DURATION, the key limit fits uint32, and the minimum deposit, report gap and
+    ///      forced-exit delay are not zero.
     function _validateParameter(bytes32 parameter, uint256 value) internal pure {
         uint256 max = 0;
         bool isZeroAllowed = true;
@@ -126,12 +127,12 @@ abstract contract PoolGovernance is PoolExits {
         } else if (
             parameter == PoolConstants.PARAM_MAX_REPORT_GAP || parameter == PoolConstants.PARAM_FORCED_EXIT_DELAY
         ) {
-            (max, isZeroAllowed) = (type(uint64).max, false);
+            (max, isZeroAllowed) = (PoolConstants.MAX_DURATION, false);
         } else if (
             parameter == PoolConstants.PARAM_LOSS_CONFIRM_SLOTS || parameter == PoolConstants.PARAM_MIN_EXIT_AGE
                 || parameter == PoolConstants.PARAM_EXIT_REQUEST_TIMEOUT
         ) {
-            max = type(uint64).max;
+            max = PoolConstants.MAX_DURATION;
         } else {
             revert UnknownParameter(parameter);
         }
@@ -145,6 +146,13 @@ abstract contract PoolGovernance is PoolExits {
         _validateParameter(PoolConstants.PARAM_MAX_REWARD_APR_BPS, d.maxRewardAprBps);
         _validateParameter(PoolConstants.PARAM_MAX_LOSS_BPS, d.maxLossBps);
         _validateParameter(PoolConstants.PARAM_MAX_REPORT_GAP, d.maxReportGap);
+        _validateParameter(PoolConstants.PARAM_LOSS_CONFIRM_SLOTS, d.lossConfirmSlots);
+        _validateParameter(PoolConstants.PARAM_MIN_EXIT_AGE, d.minExitAge);
+        _validateParameter(PoolConstants.PARAM_EXIT_REQUEST_TIMEOUT, d.exitRequestTimeout);
+        // Not a setParameter id (fixed per pool, plan A9), so it is checked here.
+        if (d.commissionTimelock > PoolConstants.MAX_DURATION) {
+            revert InvalidParameter(PoolConstants.PARAM_COMMISSION_TIMELOCK, d.commissionTimelock);
+        }
     }
 
     /// @dev Stores a validated value; returns the old one.

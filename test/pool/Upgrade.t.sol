@@ -179,6 +179,24 @@ contract UpgradeTest is SystemContracts {
         );
     }
 
+    function test_initialize_capsDurationDefaults() public {
+        uint64 tooLong = uint64(type(uint32).max) + 1;
+        PoolDefaults[4] memory bad = [_defaults(), _defaults(), _defaults(), _defaults()];
+        bad[0].commissionTimelock = tooLong;
+        bad[1].lossConfirmSlots = tooLong;
+        bad[2].minExitAge = tooLong;
+        bad[3].exitRequestTimeout = tooLong;
+        string[4] memory names = ["COMMISSION_TIMELOCK", "LOSS_CONFIRM_SLOTS", "MIN_EXIT_AGE", "EXIT_REQUEST_TIMEOUT"];
+        for (uint256 i; i < bad.length; ++i) {
+            vm.expectRevert(
+                abi.encodeWithSelector(IStakingPool.InvalidParameter.selector, keccak256(bytes(names[i])), tooLong)
+            );
+            new BeaconProxy{value: 1 ether}(
+                address(beacon), abi.encodeCall(StakingPool.initialize, (_params(), bad[i], owner))
+            );
+        }
+    }
+
     // ---------------------------------------------------------------------------------------
     // Upgrades (spec 2, plan Task 7)
     // ---------------------------------------------------------------------------------------
