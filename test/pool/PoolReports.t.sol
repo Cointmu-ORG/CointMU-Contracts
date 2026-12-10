@@ -406,6 +406,30 @@ contract PoolReportsTest is PoolFixture {
         pool.submitReport(gain);
     }
 
+    /// @dev Spec 5.3 and review focus 5: rewards that only rebuild the price up to the mark mint
+    ///      no commission, so the splitter hook is not called and a reverting splitter cannot
+    ///      block the report.
+    function test_revertingRecipient_appliesPositiveReportBelowMark() public {
+        _stakedPool();
+        pool.exposed_setParams(_longGapDefaults());
+        IStakingPool.OracleReport memory loss = _reportAfter(1 days);
+        loss.clBalanceGwei = 92e9; // −4 CMU, within the 5 % bound
+        _submit(loss);
+        uint256 mark = pool.highWaterMark();
+        address reverting = address(new RevertingSplitter());
+        pool.exposed_setCommissionRecipient(reverting);
+
+        IStakingPool.OracleReport memory recovery = _reportAfter(100 days);
+        recovery.clBalanceGwei = 94e9; // +2 CMU: positive, still below the mark
+        _submit(recovery);
+
+        assertEq(pool.exposed_lastRefSlot(), recovery.refSlot, "the report applied");
+        assertEq(pool.exposed_clBalanceGwei(), 94e9);
+        assertEq(pool.sharesOf(reverting), 0, "no commission below the mark");
+        assertEq(pool.highWaterMark(), mark);
+        assertLt(pool.exposed_sharePriceCeil(), mark);
+    }
+
     // ---------------------------------------------------------------------------------------
     // Finalization through reports
     // ---------------------------------------------------------------------------------------
