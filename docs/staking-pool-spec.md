@@ -534,6 +534,14 @@ Rules:
 7. **Operator and owner exits** (`requestValidatorExits`, `requestPartialWithdrawal`) follow
    rules 1, 2 and 6, and are limited to those roles. An operator who exits without need only
    returns CMU to the pool, which they could also do with a voluntary exit signed by the BLS key.
+   **Partial withdrawals are refused while the queue is uncovered**
+   (`pendingWithdrawalAssets > bufferedAssets + exitingValidators × 32 CMU`, error
+   `WithdrawalQueueUncovered`). The beacon chain ignores a full exit while the validator has a
+   pending partial withdrawal (about 256 epochs). Without this rule, an operator could request a
+   small partial and then an exit on every validator: the exits would count towards the
+   shortfall (rule 4) yet never happen, so forced exits would stay off. A partial requested
+   before a shortfall can still delay one exit until it is reported dropped
+   (`EXIT_REQUEST_TIMEOUT`) and picked again.
 
 What remains: a flooder can raise the global EIP-7002 fee for everyone, their own requests
 included, for as long as they keep paying exponentially more.
@@ -823,6 +831,7 @@ keep working.
 | Anyone | Reenter through a `claim` payout or a fee refund | Double payout | Checks-effects-interactions plus a transient lock (12.2) | None known |
 | Operator | Front-run their own key with foreign credentials | Steal the pre-deposit | 1 CMU pre-deposit, confirmation before staking, vetted key limit (10.1) | 1 CMU per key (D8). Trust in the oracle's confirmation until proofs (D15) |
 | Operator | Go offline, refuse to exit | Penalties; withdrawals stall | Forced exits by anyone; the owner can exit validators and replace the operator | Penalties until the exits complete |
+| Operator | Pending partial withdrawals so that exits are ignored, keeping forced exits off | Withdrawals stall | No partials while the queue is uncovered (7.1 rule 7) | Partials requested before a shortfall delay exits by up to about `EXIT_REQUEST_TIMEOUT` |
 | Operator | Redirect fee-recipient rewards | Users lose EL rewards | Oracle flags it (D10) | Not enforceable on-chain |
 | Operator | Raise commission | Takes more of the rewards | Cap, timelock, owner can cancel (9) | Up to the cap |
 | Oracle quorum | Misreport within the bounds, every frame | Slow mispricing | Monitoring, guardian pauses reports, owner replaces the oracle | Up to the bound per frame until noticed; proofs reduce it (D15) |

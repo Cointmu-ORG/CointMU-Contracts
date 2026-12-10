@@ -328,6 +328,10 @@ interface IStakingPool {
     error ExitRequestFailed(uint256 validatorId);
     /// @notice Forced exits are not allowed yet: the queue is short or still young enough.
     error ForcedExitNotAllowed(uint64 eligibleAt);
+    /// @notice A partial withdrawal while pending withdrawals exceed the buffer plus exits in
+    ///         flight (32 CMU each). The beacon chain ignores a full exit while a partial is
+    ///         pending, so partials would hold exits back. `shortfall` is the uncovered amount.
+    error WithdrawalQueueUncovered(uint256 shortfall);
     /// @notice A pagination limit above the maximum page size.
     error PageLimitTooLarge(uint256 limit, uint256 max);
     /// @notice `setParameter` or `setRole` got a name it does not know.
@@ -389,7 +393,8 @@ interface IStakingPool {
 
     /// @notice Requests a partial withdrawal of `amountGwei` above the 32 CMU activation balance
     ///         through EIP-7002 (0x02 validators only). Operator or owner. msg.value pays the fee
-    ///         (never pool funds); the rest is refunded.
+    ///         (never pool funds); the rest is refunded. Reverts `WithdrawalQueueUncovered` while
+    ///         pending withdrawals exceed the buffer plus exits in flight (spec 7.1 rule 7).
     function requestPartialWithdrawal(uint256 validatorId, uint64 amountGwei, uint256 maxFee) external payable;
 
     /// @notice Proposes a new commission. A decrease applies at once; an increase applies after

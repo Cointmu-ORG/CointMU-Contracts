@@ -211,6 +211,28 @@ contract PoolExitsTest is PoolFixture {
         pool.requestPartialWithdrawal{value: FEE}(0, 5e9, FEE);
     }
 
+    /// @dev Electra ignores a full exit while a partial withdrawal is pending. Partials while
+    ///      the queue is uncovered would let the operator neutralise forced exits (final review).
+    function test_partial_blockedWhileQueueUncovered() public {
+        uint256[] memory ids = _staked(3);
+        _queue(40 ether);
+        uint256 shortfall = pool.poolSummary().pendingWithdrawalAssets;
+
+        vm.prank(operator);
+        vm.expectRevert(abi.encodeWithSelector(IStakingPool.WithdrawalQueueUncovered.selector, shortfall));
+        pool.requestPartialWithdrawal{value: FEE}(ids[2], 5e9, FEE);
+
+        vm.prank(owner);
+        vm.expectRevert(abi.encodeWithSelector(IStakingPool.WithdrawalQueueUncovered.selector, shortfall));
+        pool.requestPartialWithdrawal{value: FEE}(ids[2], 5e9, FEE);
+
+        // Two exits cover 40 CMU (2 x 32): partials work again.
+        _exit(operator, _ids(0, 2), 2 * FEE);
+        vm.prank(operator);
+        pool.requestPartialWithdrawal{value: FEE}(ids[2], 5e9, FEE);
+        assertEq(requests.lastInput(), abi.encodePacked(pool.getValidator(ids[2]).pubkey, uint64(5e9)));
+    }
+
     // ---------------------------------------------------------------------------------------
     // triggerForcedExits
     // ---------------------------------------------------------------------------------------

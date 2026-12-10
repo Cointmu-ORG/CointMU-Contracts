@@ -39,6 +39,9 @@ abstract contract PoolExits is PoolValidators {
     {
         _onlyOperatorOrOwner();
         if (amountGwei == 0) revert ZeroAmount();
+        // Electra ignores a full exit while a partial is pending: no partials while exits are needed.
+        uint256 shortfall = _queueShortfall();
+        if (shortfall > 0) revert WithdrawalQueueUncovered(shortfall);
         uint256 fee = _feeWithin(maxFee, 1);
         ExitLogic.requestPartialWithdrawal(_layout(), validatorId, amountGwei, fee);
         _refundExcess(fee);
@@ -112,10 +115,14 @@ abstract contract PoolExits is PoolValidators {
         uint64 eligibleAt = _forcedExitEligibleAt();
         // slither-disable-next-line timestamp (triaged in docs/static-analysis.md)
         if (eligibleAt == 0 || block.timestamp < eligibleAt) return 0;
+        return Math.ceilDiv(_queueShortfall(), STAKE_WEI);
+    }
+
+    /// @dev Pending withdrawals not covered by the buffer and exits in flight (32 CMU each).
+    function _queueShortfall() private view returns (uint256) {
         Layout storage l = _layout();
         uint256 covered = _bufferedAssets() + uint256(l.exitingValidators) * STAKE_WEI;
         uint256 pending = l.pendingWithdrawalAssets;
-        if (covered >= pending) return 0;
-        return Math.ceilDiv(pending - covered, STAKE_WEI);
+        return covered >= pending ? 0 : pending - covered;
     }
 }
