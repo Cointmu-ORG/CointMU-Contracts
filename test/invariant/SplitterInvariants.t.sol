@@ -109,11 +109,10 @@ contract SplitterInvariantsTest is RegistryFixture {
         super.setUp();
         address[] memory payees = new address[](4);
         payees[0] = operator;
-        payees[1] = makeAddr("treasury");
+        payees[1] = treasury;
         payees[2] = makeAddr("operator2");
         payees[3] = makeAddr("treasury2");
-        splitter = new CommissionSplitter(owner, address(registry), payees[1]);
-        recipient = address(splitter);
+        splitter = CommissionSplitter(payable(registry.commissionSplitter()));
         pool = _createPool();
         vm.prank(alice);
         pool.deposit{value: 100 ether}();

@@ -4,6 +4,7 @@ pragma solidity 0.8.39;
 import {IStakingPool} from "../../src/interfaces/IStakingPool.sol";
 import {IStakingPoolRegistry} from "../../src/interfaces/IStakingPoolRegistry.sol";
 import {StakingPoolRegistry} from "../../src/registry/StakingPoolRegistry.sol";
+import {CommissionSplitter} from "../../src/splitter/CommissionSplitter.sol";
 import {PoolHarness} from "../utils/PoolHarness.sol";
 import {RegistryFixture} from "../utils/RegistryFixture.sol";
 
@@ -25,11 +26,27 @@ contract RegistryTest is RegistryFixture {
         assertEq(registry.poolCount(), 0);
     }
 
+    function test_constructor_deploysBoundSplitter() public view {
+        CommissionSplitter splitter = CommissionSplitter(payable(registry.commissionSplitter()));
+        assertGt(address(splitter).code.length, 0);
+        assertEq(splitter.registry(), address(registry));
+        assertEq(splitter.owner(), owner);
+        assertEq(splitter.treasury(), treasury);
+        assertEq(splitter.operatorShareBps(), 5000);
+    }
+
+    function test_constructor_revertsOnZeroSeed() public {
+        vm.expectRevert(abi.encodeWithSelector(IStakingPoolRegistry.InvalidSeed.selector, 0, 0));
+        new StakingPoolRegistry(owner, address(beacon), 0, _defaults(), treasury);
+    }
+
     function test_constructor_revertsOnZeroAddress() public {
         vm.expectRevert(IStakingPoolRegistry.ZeroAddress.selector);
-        new StakingPoolRegistry(address(0), address(beacon), SEED, _defaults());
+        new StakingPoolRegistry(address(0), address(beacon), SEED, _defaults(), treasury);
         vm.expectRevert(IStakingPoolRegistry.ZeroAddress.selector);
-        new StakingPoolRegistry(owner, address(0), SEED, _defaults());
+        new StakingPoolRegistry(owner, address(0), SEED, _defaults(), treasury);
+        vm.expectRevert(IStakingPoolRegistry.ZeroAddress.selector);
+        new StakingPoolRegistry(owner, address(beacon), SEED, _defaults(), address(0));
     }
 
     // ---------------------------------------------------------------------------------------
@@ -75,16 +92,35 @@ contract RegistryTest is RegistryFixture {
     }
 
     function test_createPool_revertsOnZeroRole() public {
-        for (uint256 i; i < 4; ++i) {
+        for (uint256 i; i < 3; ++i) {
             IStakingPoolRegistry.PoolParams memory p = _params();
             if (i == 0) p.operator = address(0);
             if (i == 1) p.oracle = address(0);
             if (i == 2) p.guardian = address(0);
-            if (i == 3) p.commissionRecipient = address(0);
             vm.prank(owner);
             vm.expectRevert(IStakingPoolRegistry.ZeroAddress.selector);
             registry.createPool{value: SEED}(p);
         }
+    }
+
+    function test_createPool_revertsOnWrongRecipient() public {
+        address otherSplitter = address(new CommissionSplitter(owner, address(registry), treasury));
+        address[3] memory wrong = [alice, address(0), otherSplitter];
+        address expected = registry.commissionSplitter();
+        for (uint256 i; i < wrong.length; ++i) {
+            IStakingPoolRegistry.PoolParams memory p = _params();
+            p.commissionRecipient = wrong[i];
+            vm.prank(owner);
+            vm.expectRevert(
+                abi.encodeWithSelector(IStakingPoolRegistry.InvalidCommissionRecipient.selector, wrong[i], expected)
+            );
+            registry.createPool{value: SEED}(p);
+        }
+    }
+
+    function test_createPool_acceptsTheSplitter() public {
+        PoolHarness pool = _createPool();
+        assertEq(pool.commissionRecipient(), registry.commissionSplitter());
     }
 
     function test_createPool_revertsAboveCommissionCap() public {

@@ -6,6 +6,7 @@ import {IStakingPool} from "../interfaces/IStakingPool.sol";
 import {IStakingPoolRegistry} from "../interfaces/IStakingPoolRegistry.sol";
 import {StakingPool} from "../pool/StakingPool.sol";
 import {PoolDefaults} from "../pool/StakingPoolStorage.sol";
+import {CommissionSplitter} from "../splitter/CommissionSplitter.sol";
 
 /// @title StakingPoolRegistry
 /// @notice Factory and directory of CointMU staking pools (spec section 11). Every pool is a
@@ -13,6 +14,8 @@ import {PoolDefaults} from "../pool/StakingPoolStorage.sol";
 /// @dev UNAUDITED. The pool checks the roles, the commission cap and the defaults in
 ///      `initialize`; its errors (ZeroAddress, CommissionAboveCap) have the same selectors as
 ///      this registry's, so they reach the caller unchanged. The registry checks the rest.
+///      The registry deploys its CommissionSplitter in the constructor and refuses any other
+///      commission recipient, so every pool it creates pays the splitter (D9).
 contract StakingPoolRegistry is IStakingPoolRegistry {
     uint256 internal constant MAX_NAME_LENGTH = 64;
     uint256 internal constant MAX_PAGE_SIZE = 100;
@@ -25,6 +28,7 @@ contract StakingPoolRegistry is IStakingPoolRegistry {
     address public immutable owner;
     address public immutable beacon;
     uint256 public immutable seedAssets;
+    address public immutable commissionSplitter;
 
     /// @dev Owner parameters every new pool starts with (D13); the pool validates them.
     PoolDefaults internal _defaults;
@@ -35,12 +39,17 @@ contract StakingPoolRegistry is IStakingPoolRegistry {
     /// @param beacon_ The UpgradeableBeacon of the StakingPool implementation.
     /// @param seedAssets_ CMU each pool is seeded with, minted as dead shares (D13: 1 CMU).
     /// @param defaults Owner parameters for new pools.
-    constructor(address owner_, address beacon_, uint256 seedAssets_, PoolDefaults memory defaults) {
-        if (owner_ == address(0) || beacon_ == address(0)) revert ZeroAddress();
+    /// @param treasury The splitter's first treasury (the team treasury Safe).
+    constructor(address owner_, address beacon_, uint256 seedAssets_, PoolDefaults memory defaults, address treasury) {
+        if (owner_ == address(0) || beacon_ == address(0) || treasury == address(0)) revert ZeroAddress();
+        if (seedAssets_ == 0) revert InvalidSeed(0, 0);
         owner = owner_;
         beacon = beacon_;
         seedAssets = seedAssets_;
         _defaults = defaults;
+        // The registry deploys its own splitter: both addresses are immutable and bound to each
+        // other from the first block, with no setter and no address prediction.
+        commissionSplitter = address(new CommissionSplitter(owner_, address(this), treasury));
     }
 
     // ---------------------------------------------------------------------------------------
@@ -53,6 +62,9 @@ contract StakingPoolRegistry is IStakingPoolRegistry {
         if (msg.value != seedAssets) revert InvalidSeed(msg.value, seedAssets);
         uint256 nameLength = bytes(params.name).length;
         if (nameLength == 0 || nameLength > MAX_NAME_LENGTH) revert InvalidName(nameLength, MAX_NAME_LENGTH);
+        if (params.commissionRecipient != commissionSplitter) {
+            revert InvalidCommissionRecipient(params.commissionRecipient, commissionSplitter);
+        }
 
         pool = address(
             new BeaconProxy{value: msg.value}(

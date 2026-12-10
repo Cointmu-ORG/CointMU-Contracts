@@ -29,15 +29,13 @@ contract SplitterTest is RegistryFixture {
     uint16 internal constant MAX_BPS = 10_000;
     bytes32 internal constant ROLE_OPERATOR = keccak256("OPERATOR");
 
-    address internal treasury = makeAddr("treasury");
     address internal bob = makeAddr("bob");
     CommissionSplitter internal splitter;
     PoolHarness internal pool;
 
     function setUp() public override {
         super.setUp();
-        splitter = new CommissionSplitter(owner, address(registry), treasury);
-        recipient = address(splitter);
+        splitter = CommissionSplitter(payable(registry.commissionSplitter()));
         pool = _createPool();
     }
 

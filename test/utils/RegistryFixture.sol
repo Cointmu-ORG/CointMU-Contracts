@@ -6,12 +6,12 @@ import {IStakingPool} from "../../src/interfaces/IStakingPool.sol";
 import {IStakingPoolRegistry} from "../../src/interfaces/IStakingPoolRegistry.sol";
 import {StakingPoolRegistry} from "../../src/registry/StakingPoolRegistry.sol";
 import {PoolDefaults} from "../../src/pool/StakingPoolStorage.sol";
-import {SplitterMock} from "../mocks/SplitterMock.sol";
 import {PoolHarness} from "./PoolHarness.sol";
 import {SystemContracts} from "./SystemContracts.sol";
 
-/// @dev A real registry over an UpgradeableBeacon. The beacon points to a PoolHarness, so
-///      registry pools are real BeaconProxies that also offer the harness's exposed_* setters.
+/// @dev A real registry, and the CommissionSplitter it deploys, over an UpgradeableBeacon. The
+///      beacon points to a PoolHarness, so registry pools are real BeaconProxies that also offer
+///      the harness's exposed_* setters.
 abstract contract RegistryFixture is SystemContracts {
     uint64 internal constant GENESIS_TIME = 1_700_000_000;
     uint64 internal constant SECONDS_PER_SLOT = 6;
@@ -25,6 +25,8 @@ abstract contract RegistryFixture is SystemContracts {
     address internal oracle = makeAddr("oracle");
     address internal guardian = makeAddr("guardian");
     address internal alice = makeAddr("alice");
+    address internal treasury = makeAddr("treasury");
+    /// @dev The registry's CommissionSplitter, the only recipient `createPool` accepts.
     address internal recipient;
 
     UpgradeableBeacon internal beacon;
@@ -33,9 +35,9 @@ abstract contract RegistryFixture is SystemContracts {
     function setUp() public virtual {
         vm.warp(GENESIS_TIME + 30 days);
         _installDepositContract();
-        recipient = address(new SplitterMock());
         beacon = new UpgradeableBeacon(address(new PoolHarness(GENESIS_TIME, SECONDS_PER_SLOT)), beaconOwner);
-        registry = new StakingPoolRegistry(owner, address(beacon), SEED, _defaults());
+        registry = new StakingPoolRegistry(owner, address(beacon), SEED, _defaults(), treasury);
+        recipient = registry.commissionSplitter();
         vm.deal(owner, 1000 ether);
         vm.deal(alice, 1_000_000 ether);
     }
