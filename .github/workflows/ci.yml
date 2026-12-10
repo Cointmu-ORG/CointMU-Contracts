@@ -128,7 +128,11 @@ jobs:
       - name: Coverage
         env:
           FOUNDRY_PROFILE: ci
-        run: forge coverage --report lcov --report summary --no-match-coverage '(test|script)/'
+        # The gas pins (test_forced_gasAt*) measure optimized bytecode; coverage builds without
+        # the optimizer and adds instrumentation (~10 % more gas). The build job enforces them.
+        run: >-
+          forge coverage --report lcov --report summary --no-match-coverage '(test|script)/'
+          --no-match-test 'gasAt'
 
       - name: Check coverage targets
         run: |
