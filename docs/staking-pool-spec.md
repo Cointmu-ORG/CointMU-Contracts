@@ -74,6 +74,12 @@ flowchart LR
 Each pool is a `BeaconProxy`. Its address is fixed forever, because it is baked into the
 withdrawal credentials of every validator the pool funds.
 
+The implementation links three stateless external libraries (`ValidatorLogic`, `ExitLogic`,
+`ReportChecks`) to stay under the EIP-170 size limit. They run by `DELEGATECALL` on the pool's
+ERC-7201 storage and hold no state of their own. An upgrade deploys new libraries (if they
+changed) and a new implementation linked to them, then points the beacon at it; see
+[Upgrades](../README.md#upgrades) in the README.
+
 ## 3. Roles
 
 | Role | Who (decided) | Can | Cannot |
@@ -108,9 +114,9 @@ sequenceDiagram
   donation defences are in 4.1.
 - The share price only moves when a report is applied. Between reports a deposit always gets
   that price, so `deposit` needs no slippage parameter.
-- CMU sent with a plain transfer is rejected: `receive()` reverts and points the sender to
-  `deposit()`. Beacon withdrawals and fee-recipient payouts still arrive, because they run no
-  code.
+- CMU sent with a plain transfer is rejected: the pool has no `receive()` and no `fallback()`,
+  so the call reverts with empty revert data (wallets show a generic error). Use `deposit()`.
+  Beacon withdrawals and fee-recipient payouts still arrive, because they run no code.
 - Deposits stay in the **buffer** until the operator stakes them (section 10).
 
 The pool is not ERC-4626: the asset is native CMU and redemption is asynchronous. ERC-7540
@@ -130,7 +136,7 @@ Example with no defences:
 4. The attacker owns half of a 25 CMU pool, withdraws 12.5 CMU, and gains 2.5 CMU.
 
 **Why balance-based accounting makes it worse here.** The pool must accept CMU it cannot
-refuse. `receive()` reverting stops none of these:
+refuse. Having no `receive()` stops none of these:
 
 - beacon withdrawals (EIP-4895);
 - block fee-recipient payouts;
@@ -226,6 +232,15 @@ Value moves between the terms without changing the total:
 | `droppedExitValidatorIds` | `ExitRequested` validators still active `EXIT_REQUEST_TIMEOUT` after the request: the beacon chain dropped it (7.1) |
 | `finalizeUpToRequestId` | Finalize tickets up to this id, liquidity permitting |
 
+**Validator id lists.** Each of the four id lists must be strictly increasing (sorted, no
+duplicates). `confirmedValidatorIds` and `invalidValidatorIds` share no id, and neither do
+`exitedValidatorIds` and `droppedExitValidatorIds`. Every id must allow its transition (5.5).
+A report that breaks any of these rules is **rejected as a whole**: it reverts with
+`ReportOutOfBounds(keccak256("VALIDATOR_ORDER"), id, previousId)`,
+`ReportOutOfBounds(keccak256("VALIDATOR_STATUS"), id, status)` or `UnknownValidator(id)`, and
+nothing changes. It is never held. The oracle must sort and de-duplicate the lists before it
+submits.
+
 `elReceivedWei` is taken at `refSlot`, not at the time of the report transaction, to avoid double
 counting. Suppose a validator's balance `B` is in `clBalance` at `refSlot` and is swept to the
 pool before the report lands. If the pool counted its balance at report time, `B` would be
@@ -240,6 +255,7 @@ sequenceDiagram
     O->>P: submitReport(report)
     P->>P: require !reportsPaused, refSlot > lastRefSlot, refSlot <= current slot
     P->>P: require clProcessedDeposits in [previous, totalDeposited], elReceived <= unaccounted
+    P->>P: require id lists sorted, disjoint and allowed by status, else revert (no hold)
     P->>P: pre = totalAssets(), post = value with the report, rewards = post - pre (signed)
     alt rewards above the rise bound (5.5)
         P->>P: defer part of elReceived, if CL growth alone is still above, hold and stop
@@ -247,11 +263,11 @@ sequenceDiagram
         P->>P: hold and stop, unless it confirms an earlier held loss
     end
     P->>P: apply clBalance, processedDeposits, accountedBalance += recognised elReceived
-    P->>P: mint commission shares if rewards push price above the high-water mark
-    P->>P: if minted: splitter.onCommissionMinted(operator, shares) (9.1)
-    P->>P: validator status updates (confirmed / invalid / exited)
+    P->>P: mint commission shares if rewards push price above the high-water mark, raise the mark
+    P->>P: validator status updates (confirmed / invalid / exited / dropped)
     P->>P: finalize tickets <= finalizeUpToRequestId while buffer covers them
     P-->>O: emit ReportApplied(...), ValidatorConfirmed/Exited, WithdrawalFinalized...
+    P->>P: last, if minted: splitter.onCommissionMinted(operator, shares) (9.1, 12.2)
 ```
 
 ### 5.4 Oracle models and trust (D3)
@@ -519,15 +535,37 @@ Rules:
    `ExitRequested` validators already count towards the shortfall, so calling again exits
    nothing more. A call with nothing to do reverts (`ForcedExitNotAllowed`). An attacker only
    wastes their own gas and fees.
-5. **No wasted requests.** The forced path skips validators staked less than `MIN_EXIT_AGE` ago
-   (activation plus `SHARD_COMMITTEE_PERIOD`, 256 epochs), because the beacon chain would drop
-   their request. If a request is dropped anyway, the oracle reports the validator in
-   `droppedExitValidatorIds` after `EXIT_REQUEST_TIMEOUT`. It returns to `Staked` and can be
-   picked again.
+5. **No wasted requests.** The forced path skips validators the beacon chain would ignore:
+   those staked less than `MIN_EXIT_AGE` ago (activation plus `SHARD_COMMITTEE_PERIOD`,
+   256 epochs), and those still in the partial cooldown (rule 8). If a request is dropped
+   anyway, the oracle reports the validator in `droppedExitValidatorIds` after
+   `EXIT_REQUEST_TIMEOUT`. It returns to `Staked`: it no longer counts as an exit in flight, so
+   it counts towards the shortfall again and can be picked again
+   (`test_forced_droppedExitCanBePickedAgain`). The pool does not expire an `ExitRequested`
+   validator on its own: on-chain, a slow real exit (exit churn plus 256 epochs to withdrawable)
+   looks the same as a dropped one. Only the oracle sees the beacon state (`exit_epoch`), so
+   only the oracle reports a drop.
 6. **Bounded gas.** `maxValidators` caps the work in one call.
 7. **Operator and owner exits** (`requestValidatorExits`, `requestPartialWithdrawal`) follow
    rules 1, 2 and 6, and are limited to those roles. An operator who exits without need only
    returns CMU to the pool, which they could also do with a voluntary exit signed by the BLS key.
+   **Partial withdrawals are refused while the queue is uncovered**
+   (`pendingWithdrawalAssets > bufferedAssets + exitingValidators × 32 CMU`, error
+   `WithdrawalQueueUncovered`). The beacon chain ignores a full exit while the validator has a
+   pending partial withdrawal (about 256 epochs). Without this rule, an operator could request a
+   small partial and then an exit on every validator: the exits would count towards the
+   shortfall (rule 4) yet never happen, so forced exits would stay off. A partial requested
+   before a shortfall is handled by rule 8.
+8. **Partial cooldown.** The pool records the slot of each validator's last partial request. For
+   `PARTIAL_EXIT_COOLDOWN_SLOTS` after it, the forced path skips that validator and picks
+   another one. The cooldown is a constant: (`MIN_VALIDATOR_WITHDRAWABILITY_DELAY` 256 +
+   exit-epoch lookahead 5 + margin 27) epochs × 32 slots = **9 216 slots** (15.4 h at 6 s
+   slots). It is not a parameter, because it follows beacon constants that are fixed per chain.
+   A partial can stay pending longer when the exit churn is congested; the dropped-exit path
+   (rule 5) is the fallback for that. If every candidate is too young or still cooling down,
+   `triggerForcedExits` reverts `ForcedExitNotAllowed(eligibleAt)`, with `eligibleAt` the
+   earliest time (Unix seconds) one of them becomes selectable, or 0 if there is no `Staked`
+   validator.
 
 What remains: a flooder can raise the global EIP-7002 fee for everyone, their own requests
 included, for as long as they keep paying exponentially more.
@@ -671,7 +709,13 @@ Defences:
    EIP-4788 proof) that the beacon validator has the pool's credentials. A front-run key is
    marked `Invalid`.
 4. **Vetted key limit.** The owner caps how many keys the operator may add (`VETTED_KEY_LIMIT`).
-   This bounds both the 1 CMU exposure and bad keys.
+   This bounds both the 1 CMU exposure and bad keys. It also bounds the forced-exit scan
+   (7.1), so `setParameter` and `initialize` refuse more than **1 500** keys
+   (`MAX_VETTED_KEY_LIMIT`). The worst-case `triggerForcedExits` costs about 5 400 gas per key:
+   5 421 904 gas at 1 000 keys and 8 033 241 gas at 1 500 keys. With Osaka the binding limit is
+   the EIP-7825 transaction gas cap, 2^24 = 16 777 216, which is below the block gas limit
+   (devnet 60M; mainnet genesis 30M). At 1 500 keys the worst case stays under half of the
+   transaction cap, which leaves room for gas repricing.
 
 An invalid BLS signature on the pre-deposit also loses 1 CMU: the beacon chain skips the deposit.
 EIP-2537 (BLS12-381 precompiles, live since Prague) would allow checking the signature in
@@ -817,6 +861,7 @@ keep working.
 | Anyone | Reenter through a `claim` payout or a fee refund | Double payout | Checks-effects-interactions plus a transient lock (12.2) | None known |
 | Operator | Front-run their own key with foreign credentials | Steal the pre-deposit | 1 CMU pre-deposit, confirmation before staking, vetted key limit (10.1) | 1 CMU per key (D8). Trust in the oracle's confirmation until proofs (D15) |
 | Operator | Go offline, refuse to exit | Penalties; withdrawals stall | Forced exits by anyone; the owner can exit validators and replace the operator | Penalties until the exits complete |
+| Operator | Pending partial withdrawals so that exits are ignored, keeping forced exits off | Withdrawals stall | No partials while the queue is uncovered (7.1 rule 7); the forced path skips validators in the partial cooldown (rule 8) | If every validator is cooling down, forced exits wait up to `PARTIAL_EXIT_COOLDOWN_SLOTS` (about 15 h on the devnet). An operator exit on a cooling validator counts as in flight until the oracle reports it dropped (about `EXIT_REQUEST_TIMEOUT`) |
 | Operator | Redirect fee-recipient rewards | Users lose EL rewards | Oracle flags it (D10) | Not enforceable on-chain |
 | Operator | Raise commission | Takes more of the rewards | Cap, timelock, owner can cancel (9) | Up to the cap |
 | Oracle quorum | Misreport within the bounds, every frame | Slow mispricing | Monitoring, guardian pauses reports, owner replaces the oracle | Up to the bound per frame until noticed; proofs reduce it (D15) |

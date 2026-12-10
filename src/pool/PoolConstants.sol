@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.39;
+
+/// @title PoolConstants
+/// @notice Fixed addresses, ids and numbers of the staking pool (spec docs/staking-pool-spec.md).
+library PoolConstants {
+    // System contracts (spec 17, verified on the devnet).
+    address internal constant DEPOSIT_CONTRACT = 0x00000000219ab540356cBB839Cbe05303d7705Fa;
+    address internal constant WITHDRAWAL_REQUESTS = 0x00000961Ef480Eb55e80D19ad83579A64c007002;
+
+    /// @notice Holder of the dead shares minted from the seed (spec 4.1); it never calls the pool.
+    address internal constant DEAD_SHARES_HOLDER = 0x000000000000000000000000000000000000dEaD;
+
+    /// @notice Virtual shares in all share math (D13, OpenZeppelin ERC-4626 offset 3).
+    uint256 internal constant VIRTUAL_SHARES = 1e3;
+    uint256 internal constant BPS = 10_000;
+    uint256 internal constant WEI_PER_GWEI = 1e9;
+    /// @notice Unit of `highWaterMark`: wei per 1e18 shares.
+    uint256 internal constant PRICE_SCALE = 1e18;
+    uint256 internal constant YEAR_SECONDS = 365 days;
+    uint256 internal constant MAX_PAGE_SIZE = 100;
+
+    // Beacon deposits (spec 10, D5).
+    uint64 internal constant PREDEPOSIT_GWEI = 1e9;
+    uint64 internal constant STAKE_PER_VALIDATOR_GWEI = 32e9;
+    uint256 internal constant PUBKEY_LENGTH = 48;
+    uint256 internal constant SIGNATURE_LENGTH = 96;
+
+    // Partial withdrawal cooldown (spec 7.1 rule 8). Electra ignores a full-exit request while the
+    // validator has a pending partial withdrawal. A partial becomes withdrawable at its exit epoch
+    // (at least current + 1 + MAX_SEED_LOOKAHEAD) plus MIN_VALIDATOR_WITHDRAWABILITY_DELAY.
+    uint64 internal constant SLOTS_PER_EPOCH = 32;
+    uint64 internal constant MIN_VALIDATOR_WITHDRAWABILITY_DELAY_EPOCHS = 256;
+    uint64 internal constant EXIT_EPOCH_LOOKAHEAD_EPOCHS = 5;
+    /// Margin for exit churn and the partial-withdrawal sweep; a longer delay falls back to the
+    /// dropped-exit path (EXIT_REQUEST_TIMEOUT).
+    uint64 internal constant PARTIAL_COOLDOWN_MARGIN_EPOCHS = 27;
+    /// Slots after a partial request during which the forced path skips the validator (9 216).
+    uint64 internal constant PARTIAL_EXIT_COOLDOWN_SLOTS =
+        (MIN_VALIDATOR_WITHDRAWABILITY_DELAY_EPOCHS + EXIT_EPOCH_LOOKAHEAD_EPOCHS + PARTIAL_COOLDOWN_MARGIN_EPOCHS)
+            * SLOTS_PER_EPOCH;
+
+    /// @notice Commission cap of every pool (D2).
+    uint16 internal constant MAX_COMMISSION_BPS = 2000;
+
+    // Role ids for setRole and RoleChanged.
+    bytes32 internal constant ROLE_OPERATOR = keccak256("OPERATOR");
+    bytes32 internal constant ROLE_ORACLE = keccak256("ORACLE");
+    bytes32 internal constant ROLE_GUARDIAN = keccak256("GUARDIAN");
+
+    // Parameter ids for setParameter and ParameterChanged.
+    bytes32 internal constant PARAM_MIN_DEPOSIT = keccak256("MIN_DEPOSIT");
+    bytes32 internal constant PARAM_BUFFER_TARGET_BPS = keccak256("BUFFER_TARGET_BPS");
+    bytes32 internal constant PARAM_VETTED_KEY_LIMIT = keccak256("VETTED_KEY_LIMIT");
+    bytes32 internal constant PARAM_MAX_REWARD_APR_BPS = keccak256("MAX_REWARD_APR_BPS");
+    bytes32 internal constant PARAM_MAX_LOSS_BPS = keccak256("MAX_LOSS_BPS");
+    bytes32 internal constant PARAM_MAX_REPORT_GAP = keccak256("MAX_REPORT_GAP");
+    bytes32 internal constant PARAM_LOSS_CONFIRM_SLOTS = keccak256("LOSS_CONFIRM_SLOTS");
+    bytes32 internal constant PARAM_FORCED_EXIT_DELAY = keccak256("FORCED_EXIT_DELAY");
+    bytes32 internal constant PARAM_MIN_EXIT_AGE = keccak256("MIN_EXIT_AGE");
+    bytes32 internal constant PARAM_EXIT_REQUEST_TIMEOUT = keccak256("EXIT_REQUEST_TIMEOUT");
+    /// Not settable (fixed per pool, plan A9); only names the value in InvalidParameter at init.
+    bytes32 internal constant PARAM_COMMISSION_TIMELOCK = keccak256("COMMISSION_TIMELOCK");
+
+    /// Largest duration (seconds) or slot count a parameter may hold, about 136 years. These
+    /// values are added to uint64 timestamps and slots; the cap keeps those sums from overflowing.
+    uint256 internal constant MAX_DURATION = type(uint32).max;
+
+    /// Highest VETTED_KEY_LIMIT. The forced-exit scan reads two slots per key (about 5 400 gas;
+    /// 8.03M at 1 500 keys in the worst case). With Osaka the binding limit is the EIP-7825
+    /// transaction gas cap, 2^24 = 16 777 216, below the block gas limit (devnet 60M, mainnet
+    /// genesis 30M). 1 500 keys keep the worst case under half that cap.
+    uint256 internal constant MAX_VETTED_KEY_LIMIT = 1500;
+
+    // Reasons of ReportHeld.
+    bytes32 internal constant REASON_MAX_RISE = keccak256("MAX_RISE");
+    bytes32 internal constant REASON_MAX_LOSS = keccak256("MAX_LOSS");
+
+    // Checks of ReportOutOfBounds.
+    bytes32 internal constant CHECK_REF_SLOT_IN_FUTURE = keccak256("REF_SLOT_IN_FUTURE");
+    bytes32 internal constant CHECK_PROCESSED_DEPOSITS = keccak256("PROCESSED_DEPOSITS");
+    bytes32 internal constant CHECK_EL_RECEIVED = keccak256("EL_RECEIVED");
+    bytes32 internal constant CHECK_VALIDATOR_STATUS = keccak256("VALIDATOR_STATUS");
+    bytes32 internal constant CHECK_VALIDATOR_ORDER = keccak256("VALIDATOR_ORDER");
+}

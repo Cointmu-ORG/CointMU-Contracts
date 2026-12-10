@@ -138,6 +138,10 @@ interface IStakingPool {
         /// fee-recipient rewards and donations. Must be <= the unaccounted balance now.
         uint256 elReceivedWei;
         /// Predeposited validators whose beacon withdrawal credentials equal this pool's.
+        /// Each of the four id lists must be strictly increasing (sorted, no duplicates);
+        /// confirmed and invalid share no id, nor do exited and dropped. A report that breaks
+        /// this, or names an id whose status forbids the change, reverts as a whole
+        /// (ReportOutOfBounds or UnknownValidator) and is never held (spec 5.3).
         uint256[] confirmedValidatorIds;
         /// Predeposited validators with foreign credentials or an invalid deposit.
         uint256[] invalidValidatorIds;
@@ -326,10 +330,21 @@ interface IStakingPool {
     error InsufficientFeeValue(uint256 required, uint256 sent);
     /// @notice The call to the EIP-7002 withdrawal request contract failed.
     error ExitRequestFailed(uint256 validatorId);
-    /// @notice Forced exits are not allowed yet: the queue is short or still young enough.
+    /// @notice Forced exits are not allowed now. If the queue is covered or still too young,
+    ///         `eligibleAt` is `forcedExitEligibleAt()`. If every Staked validator is too young
+    ///         or in the partial cooldown, it is the earliest time one becomes selectable (Unix
+    ///         seconds), or 0 if there is no Staked validator.
     error ForcedExitNotAllowed(uint64 eligibleAt);
+    /// @notice A partial withdrawal while pending withdrawals exceed the buffer plus exits in
+    ///         flight (32 CMU each). The beacon chain ignores a full exit while a partial is
+    ///         pending, so partials would hold exits back. `shortfall` is the uncovered amount.
+    error WithdrawalQueueUncovered(uint256 shortfall);
     /// @notice A pagination limit above the maximum page size.
     error PageLimitTooLarge(uint256 limit, uint256 max);
+    /// @notice `setParameter` or `setRole` got a name it does not know.
+    error UnknownParameter(bytes32 parameter);
+    /// @notice `setParameter` got a value out of range for that parameter.
+    error InvalidParameter(bytes32 parameter, uint256 value);
 
     // ---------------------------------------------------------------------------------------
     // Users
@@ -385,7 +400,8 @@ interface IStakingPool {
 
     /// @notice Requests a partial withdrawal of `amountGwei` above the 32 CMU activation balance
     ///         through EIP-7002 (0x02 validators only). Operator or owner. msg.value pays the fee
-    ///         (never pool funds); the rest is refunded.
+    ///         (never pool funds); the rest is refunded. Reverts `WithdrawalQueueUncovered` while
+    ///         pending withdrawals exceed the buffer plus exits in flight (spec 7.1 rule 7).
     function requestPartialWithdrawal(uint256 validatorId, uint64 amountGwei, uint256 maxFee) external payable;
 
     /// @notice Proposes a new commission. A decrease applies at once; an increase applies after

@@ -21,6 +21,8 @@ env:
   FOUNDRY_VERSION: v1.10.1
   EXPECTED_SOLC: 0.8.39
   EXPECTED_EVM: osaka
+  # EIP-170 runtime code limit; the size gate fails at or above it.
+  MAX_RUNTIME_BYTES: 24576
 
 jobs:
   build:
@@ -32,6 +34,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          submodules: recursive
 
       - uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
         with:
@@ -52,14 +55,41 @@ jobs:
         run: forge fmt --check
 
       - name: Build
-        run: forge build --sizes
+        run: forge build --skip './test/**' --skip './script/**'
+
+      - name: Check contract sizes (EIP-170)
+        # Every deployable artifact of src/, the linked libraries included (`forge build --sizes`
+        # leaves libraries out), must stay below 24 576 bytes of runtime code. The pool and its
+        # libraries must be present, so the gate cannot pass on an empty build. Test helpers
+        # (such as the pool test harness) are not deployed and are not checked.
+        run: |
+          set -euo pipefail
+          shopt -s globstar
+          for required in StakingPool ValidatorLogic ExitLogic ReportChecks; do
+            [[ -f "out/$required.sol/$required.json" ]] || { echo "::error::missing artifact $required"; exit 1; }
+          done
+          status=0
+          for source in src/**/*.sol; do
+            name=$(basename "$source" .sol)
+            artifact="out/$name.sol/$name.json"
+            hex=$(jq -r '.deployedBytecode.object' "$artifact")
+            size=$(( (${#hex} - 2) / 2 ))
+            (( size > 0 )) || continue
+            echo "$name: $size bytes (limit $MAX_RUNTIME_BYTES)"
+            if (( size >= MAX_RUNTIME_BYTES )); then
+              echo "::error file=$source::$name runtime is $size bytes, limit is below $MAX_RUNTIME_BYTES"
+              status=1
+            fi
+          done
+          exit "$status"
 
       - name: Check compiler and EVM version of the artifacts
         run: |
           set -euo pipefail
-          # One artifact per interface file, so a new interface (ICommissionSplitter included)
-          # cannot be left out of the check.
-          for source in src/interfaces/*.sol; do
+          # One artifact per source file (each file's main contract carries the file's name), so
+          # no new contract can be left out of the check.
+          shopt -s globstar
+          for source in src/**/*.sol; do
             name=$(basename "$source" .sol)
             artifact="out/$name.sol/$name.json"
             [[ -f "$artifact" ]] || { echo "::error::no artifact for $source"; exit 1; }
@@ -69,3 +99,78 @@ jobs:
             [[ "$solc" == "$EXPECTED_SOLC"+* ]] || { echo "::error::$artifact built with solc $solc, expected $EXPECTED_SOLC"; exit 1; }
             [[ "$evm" == "$EXPECTED_EVM" ]] || { echo "::error::$artifact built for evm $evm, expected $EXPECTED_EVM"; exit 1; }
           done
+
+      - name: Test
+        env:
+          FOUNDRY_PROFILE: ci
+        run: forge test -vvv
+
+  coverage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      # Targets from the implementation plan, for src/ only.
+      MIN_LINES_PCT: 95
+      MIN_BRANCHES_PCT: 90
+      MIN_FUNCTIONS_PCT: 100
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: recursive
+
+      - uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
+        with:
+          version: ${{ env.FOUNDRY_VERSION }}
+
+      - name: Coverage
+        env:
+          FOUNDRY_PROFILE: ci
+        # The gas pins (test_forced_gasAt*) measure optimized bytecode; coverage builds without
+        # the optimizer and adds instrumentation (~10 % more gas). The build job enforces them.
+        run: >-
+          forge coverage --report lcov --report summary --no-match-coverage '(test|script)/'
+          --no-match-test 'gasAt'
+
+      - name: Check coverage targets
+        run: |
+          set -euo pipefail
+          # Sum the lcov counters of src/ files: LF/LH lines, BRF/BRH branches, FNF/FNH functions.
+          awk -F: -v ml="$MIN_LINES_PCT" -v mb="$MIN_BRANCHES_PCT" -v mf="$MIN_FUNCTIONS_PCT" '
+            /^SF:/ { in_src = ($2 ~ /^src\//) }
+            in_src && /^LF:/ { lf += $2 } in_src && /^LH:/ { lh += $2 }
+            in_src && /^BRF:/ { bf += $2 } in_src && /^BRH:/ { bh += $2 }
+            in_src && /^FNF:/ { ff += $2 } in_src && /^FNH:/ { fh += $2 }
+            function pct(hit, found) { return found == 0 ? 100 : 100 * hit / found }
+            END {
+              printf "lines %.2f%%, branches %.2f%%, functions %.2f%%\n", pct(lh, lf), pct(bh, bf), pct(fh, ff)
+              if (pct(lh, lf) < ml || pct(bh, bf) < mb || pct(fh, ff) < mf) { print "::error::coverage below target"; exit 1 }
+            }' lcov.info
+
+  slither:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: recursive
+
+      - uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
+        with:
+          version: ${{ env.FOUNDRY_VERSION }}
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install slither (pinned with hashes)
+        run: python -m pip install --require-hashes --no-deps -r .github/slither-requirements.txt
+
+      - name: Slither
+        # Findings are fixed or suppressed inline with a reason; see docs/static-analysis.md.
+        run: slither . --config-file slither.config.json --fail-low

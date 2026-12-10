@@ -1,0 +1,445 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.39;
+
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {IStakingPool} from "../../src/interfaces/IStakingPool.sol";
+import {PoolDefaults} from "../../src/pool/StakingPoolStorage.sol";
+import {RevertingSplitter} from "../mocks/SplitterMock.sol";
+import {PoolFixture} from "../utils/PoolFixture.sol";
+
+contract PoolReportsTest is PoolFixture {
+    bytes32 internal constant MAX_RISE = keccak256("MAX_RISE");
+    bytes32 internal constant MAX_LOSS = keccak256("MAX_LOSS");
+
+    /// @dev 101 CMU: 5 buffered, 96 on the CL.
+    function _stakedPool() internal {
+        _deposit(alice, 100 ether);
+        pool.exposed_moveBufferToCl(96 ether);
+    }
+
+    function _maxRise(uint256 pre, uint256 elapsed) internal pure returns (uint256) {
+        return (pre * 1500 * Math.min(elapsed, 7 days)) / (10_000 * 365 days);
+    }
+
+    function _hash(IStakingPool.OracleReport memory r) internal pure returns (bytes32) {
+        return keccak256(abi.encode(r));
+    }
+
+    function _holdRise() internal returns (IStakingPool.OracleReport memory r) {
+        _stakedPool();
+        r = _reportAfter(1 days);
+        r.clBalanceGwei += 5e9; // a 5 CMU top-up on the CL cannot be a protocol reward
+        _submit(r);
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Structural checks
+    // ---------------------------------------------------------------------------------------
+
+    function test_submitReport_onlyOracle() public {
+        IStakingPool.OracleReport memory r = _reportAfter(1 hours);
+        vm.prank(alice);
+        vm.expectRevert(abi.encodeWithSelector(IStakingPool.Unauthorized.selector, alice));
+        pool.submitReport(r);
+    }
+
+    function test_submitReport_revertsWhenPaused() public {
+        pool.exposed_setReportsPaused(true);
+        IStakingPool.OracleReport memory r = _reportAfter(1 hours);
+        vm.prank(oracle);
+        vm.expectRevert(IStakingPool.ReportsPaused.selector);
+        pool.submitReport(r);
+    }
+
+    function test_submitReport_revertsOnStaleSlot() public {
+        IStakingPool.OracleReport memory r = _reportAfter(1 hours);
+        _submit(r);
+        uint64 last = r.refSlot;
+        vm.prank(oracle);
+        vm.expectRevert(abi.encodeWithSelector(IStakingPool.StaleReport.selector, last, last));
+        pool.submitReport(r);
+    }
+
+    function test_submitReport_revertsOnFutureSlot() public {
+        IStakingPool.OracleReport memory r = _reportAfter(1 hours);
+        r.refSlot += 1;
+        vm.prank(oracle);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                IStakingPool.ReportOutOfBounds.selector, keccak256("REF_SLOT_IN_FUTURE"), r.refSlot, r.refSlot - 1
+            )
+        );
+        pool.submitReport(r);
+    }
+
+    function test_submitReport_revertsOnProcessedDepositsOutOfRange() public {
+        pool.exposed_setDepositedGwei(64e9, 32e9);
+        IStakingPool.OracleReport memory r = _reportAfter(1 hours);
+        r.clProcessedDepositsGwei = 31e9;
+        vm.prank(oracle);
+        vm.expectRevert(
+            abi.encodeWithSelector(IStakingPool.ReportOutOfBounds.selector, keccak256("PROCESSED_DEPOSITS"), 31e9, 64e9)
+        );
+        pool.submitReport(r);
+
+        r.clProcessedDepositsGwei = 65e9;
+        vm.prank(oracle);
+        vm.expectRevert(
+            abi.encodeWithSelector(IStakingPool.ReportOutOfBounds.selector, keccak256("PROCESSED_DEPOSITS"), 65e9, 64e9)
+        );
+        pool.submitReport(r);
+    }
+
+    function test_submitReport_revertsWhenElAboveUnaccounted() public {
+        vm.deal(address(pool), address(pool).balance + 1 ether);
+        IStakingPool.OracleReport memory r = _reportAfter(1 hours);
+        r.elReceivedWei = 1 ether + 1;
+        vm.prank(oracle);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                IStakingPool.ReportOutOfBounds.selector, keccak256("EL_RECEIVED"), 1 ether + 1, 1 ether
+            )
+        );
+        pool.submitReport(r);
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Accounting and the worked example (spec 5.6)
+    // ---------------------------------------------------------------------------------------
+
+    function test_report_workedExample_5_6() public {
+        // 400 "shares" of the spec = 400e21 here (1 CMU of seed = 1e21 shares).
+        pool.exposed_mint(alice, 400e21 - pool.totalShares());
+        vm.deal(address(pool), 100 ether);
+        pool.exposed_setAccountedBalance(100 ether);
+        pool.exposed_setClBalanceGwei(320e9);
+        pool.exposed_setHighWaterMark(pool.exposed_sharePriceCeil());
+        assertEq(pool.totalAssets(), 420 ether);
+
+        IStakingPool.OracleReport memory r = _reportAfter(7 days);
+        r.clBalanceGwei = 320.3e9;
+        r.elReceivedWei = 0.5 ether;
+        vm.deal(address(pool), address(pool).balance + 0.5 ether);
+        uint256 supply = pool.totalShares();
+        // Spec 4.2: commission × (S + V) / (A + 1 − commission); the mark rounds up, so the
+        // implementation may charge a few wei less than this.
+        uint256 specShares = Math.mulDiv(0.08 ether, supply + VIRTUAL, 420.8 ether + 1 - 0.08 ether);
+
+        _submit(r);
+
+        assertEq(pool.totalAssets(), 420.8 ether);
+        assertApproxEqRel(pool.sharesOf(recipient), specShares, 1e9); // within 1e-9
+        assertLe(pool.sharesOf(recipient), specShares);
+        assertApproxEqRel(specShares, 0.07606e21, 1e14); // spec: ≈ 0.07606
+        assertApproxEqRel(pool.exposed_sharePriceCeil(), 1.0518e15, 1e14); // 1.05180 CMU per 1e21 shares
+        assertEq(pool.exposed_lastRefSlot(), r.refSlot);
+    }
+
+    function test_report_movesInFlightToCl() public {
+        pool.exposed_setDepositedGwei(32e9, 0);
+        uint256 before = pool.totalAssets();
+        IStakingPool.OracleReport memory r = _reportAfter(1 days);
+        r.clProcessedDepositsGwei = 32e9;
+        r.clBalanceGwei = 32e9;
+        _submit(r);
+        assertEq(pool.totalAssets(), before);
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Rise bound
+    // ---------------------------------------------------------------------------------------
+
+    function test_report_riseClampedByDeferringEl() public {
+        _stakedPool();
+        uint256 pre = pool.totalAssets();
+        vm.deal(address(pool), address(pool).balance + 1 ether);
+        IStakingPool.OracleReport memory r = _reportAfter(1 days);
+        r.elReceivedWei = 1 ether;
+        uint256 limit = _maxRise(pre, 1 days);
+        uint256 accountedBefore = pool.exposed_accountedBalance();
+        pool.exposed_setCommissionBps(0); // commission is tested separately
+
+        vm.expectEmit(true, false, false, true, address(pool));
+        emit IStakingPool.ReportApplied(
+            r.refSlot, r.clBalanceGwei, int256(limit), 0, 1 ether - limit, pre + limit, pool.totalShares()
+        );
+        _submit(r);
+
+        assertEq(pool.exposed_accountedBalance(), accountedBefore + limit);
+        (bytes32 heldHash,,,) = pool.heldReport();
+        assertEq(heldHash, bytes32(0));
+
+        // The deferred wei is still unaccounted, and a later report recognises it.
+        IStakingPool.OracleReport memory next = _reportAfter(1 days);
+        next.elReceivedWei = 1 ether - limit;
+        uint256 limit2 = _maxRise(pool.totalAssets(), 1 days);
+        _submit(next);
+        assertEq(pool.exposed_accountedBalance(), accountedBefore + limit + limit2);
+    }
+
+    function test_report_riseFromClHeld() public {
+        _stakedPool();
+        uint256 shares = pool.sharesOf(alice);
+        vm.prank(alice);
+        uint256 finalized = pool.requestWithdraw(shares / 100);
+        pool.exposed_finalizeUpTo(finalized);
+        vm.prank(alice);
+        uint256 pending = pool.requestWithdraw(shares / 100);
+        uint256 pre = pool.totalAssets();
+
+        IStakingPool.OracleReport memory r = _reportAfter(1 days);
+        r.clBalanceGwei += 5e9;
+        r.finalizeUpToRequestId = pending;
+        vm.expectEmit(true, false, false, true, address(pool));
+        emit IStakingPool.ReportHeld(r.refSlot, _hash(r), MAX_RISE, 5 ether, _maxRise(pre, 1 days));
+        _submit(r);
+
+        (bytes32 heldHash, uint64 heldSlot, uint64 firstHeld, bytes32 reason) = pool.heldReport();
+        assertEq(heldHash, _hash(r));
+        assertEq(heldSlot, r.refSlot);
+        assertEq(firstHeld, r.refSlot);
+        assertEq(reason, MAX_RISE);
+        assertEq(pool.totalAssets(), pre, "nothing applied");
+        assertEq(uint8(pool.getWithdrawalRequest(pending).status), uint8(IStakingPool.WithdrawalStatus.Pending));
+
+        vm.prank(bob);
+        vm.expectRevert(abi.encodeWithSelector(IStakingPool.ReportIsHeld.selector, r.refSlot));
+        pool.deposit{value: 1 ether}();
+
+        // Withdrawals stay open.
+        vm.startPrank(alice);
+        pool.requestWithdraw(shares / 100);
+        pool.claim(finalized);
+        vm.stopPrank();
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Loss bound and held reports
+    // ---------------------------------------------------------------------------------------
+
+    function test_report_lossHeldThenConfirmedAfterWindow() public {
+        _stakedPool();
+        uint256 pre = pool.totalAssets();
+        IStakingPool.OracleReport memory first = _reportAfter(1 days);
+        first.clBalanceGwei = 90e9; // 6 CMU of 101 lost: above 5 %
+        vm.expectEmit(true, false, false, true, address(pool));
+        emit IStakingPool.ReportHeld(first.refSlot, _hash(first), MAX_LOSS, 6 ether, (pre * 500) / 10_000);
+        _submit(first);
+
+        // One slot before the window ends, a second loss report only replaces the hold.
+        vm.warp(block.timestamp + (14_400 - 1) * SECONDS_PER_SLOT);
+        IStakingPool.OracleReport memory second = _baseReport();
+        second.clBalanceGwei = 90e9;
+        _submit(second);
+        (bytes32 heldHash, uint64 heldSlot, uint64 firstHeld,) = pool.heldReport();
+        assertEq(heldHash, _hash(second));
+        assertEq(heldSlot, second.refSlot);
+        assertEq(firstHeld, first.refSlot, "window counts from the first held slot");
+
+        vm.warp(block.timestamp + SECONDS_PER_SLOT);
+        IStakingPool.OracleReport memory third = _baseReport();
+        third.clBalanceGwei = 90e9;
+        vm.expectEmit(true, true, false, false, address(pool));
+        emit IStakingPool.HeldReportConfirmed(third.refSlot, oracle);
+        _submit(third);
+
+        (heldHash,,,) = pool.heldReport();
+        assertEq(heldHash, bytes32(0));
+        assertEq(pool.totalAssets(), pre - 6 ether);
+    }
+
+    function test_report_lossWindowRestartsAfterRiseHold() public {
+        IStakingPool.OracleReport memory rise = _holdRise();
+        IStakingPool.OracleReport memory loss = _reportAfter(1 hours);
+        loss.clBalanceGwei = 90e9;
+        _submit(loss);
+        (,, uint64 firstHeld, bytes32 reason) = pool.heldReport();
+        assertEq(reason, MAX_LOSS);
+        assertEq(firstHeld, loss.refSlot, "a rise hold does not start the loss window");
+        assertGt(loss.refSlot, rise.refSlot);
+    }
+
+    function test_report_newerPassingReportClearsHold() public {
+        _holdRise();
+        IStakingPool.OracleReport memory r = _reportAfter(1 hours);
+        _submit(r);
+        (bytes32 heldHash,,,) = pool.heldReport();
+        assertEq(heldHash, bytes32(0));
+        assertEq(pool.exposed_lastRefSlot(), r.refSlot);
+    }
+
+    function test_submitReport_revertsAtOrBelowHeldRefSlot() public {
+        IStakingPool.OracleReport memory held = _holdRise();
+        IStakingPool.OracleReport memory again = _baseReport();
+        assertEq(again.refSlot, held.refSlot);
+        vm.prank(oracle);
+        vm.expectRevert(abi.encodeWithSelector(IStakingPool.StaleReport.selector, held.refSlot, held.refSlot));
+        pool.submitReport(again);
+    }
+
+    function test_confirmHeldReport_byGuardian() public {
+        IStakingPool.OracleReport memory r = _holdRise();
+        vm.expectEmit(true, true, false, false, address(pool));
+        emit IStakingPool.HeldReportConfirmed(r.refSlot, guardian);
+        vm.prank(guardian);
+        pool.confirmHeldReport(r);
+        assertEq(pool.exposed_clBalanceGwei(), r.clBalanceGwei);
+        assertEq(pool.exposed_lastRefSlot(), r.refSlot);
+        (bytes32 heldHash,,,) = pool.heldReport();
+        assertEq(heldHash, bytes32(0));
+    }
+
+    function test_confirmHeldReport_byOwner() public {
+        IStakingPool.OracleReport memory r = _holdRise();
+        vm.prank(owner);
+        pool.confirmHeldReport(r);
+        assertEq(pool.exposed_clBalanceGwei(), r.clBalanceGwei);
+    }
+
+    function test_confirmHeldReport_hashMismatch() public {
+        IStakingPool.OracleReport memory r = _holdRise();
+        bytes32 held = _hash(r);
+        r.clBalanceGwei += 1;
+        vm.prank(guardian);
+        vm.expectRevert(abi.encodeWithSelector(IStakingPool.HeldReportMismatch.selector, held, _hash(r)));
+        pool.confirmHeldReport(r);
+    }
+
+    function test_confirmAndReject_withoutHoldRevert() public {
+        IStakingPool.OracleReport memory r = _baseReport();
+        vm.startPrank(guardian);
+        vm.expectRevert(IStakingPool.NoHeldReport.selector);
+        pool.confirmHeldReport(r);
+        vm.expectRevert(IStakingPool.NoHeldReport.selector);
+        pool.rejectHeldReport();
+        vm.stopPrank();
+    }
+
+    function test_rejectHeldReport_clears() public {
+        IStakingPool.OracleReport memory r = _holdRise();
+        vm.expectEmit(true, true, false, false, address(pool));
+        emit IStakingPool.HeldReportRejected(r.refSlot, guardian);
+        vm.prank(guardian);
+        pool.rejectHeldReport();
+        (bytes32 heldHash,,,) = pool.heldReport();
+        assertEq(heldHash, bytes32(0));
+        _deposit(bob, 1 ether); // deposits work again
+    }
+
+    function test_held_byOthers_unauthorized() public {
+        IStakingPool.OracleReport memory r = _holdRise();
+        vm.startPrank(oracle);
+        vm.expectRevert(abi.encodeWithSelector(IStakingPool.Unauthorized.selector, oracle));
+        pool.confirmHeldReport(r);
+        vm.expectRevert(abi.encodeWithSelector(IStakingPool.Unauthorized.selector, oracle));
+        pool.rejectHeldReport();
+        vm.stopPrank();
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Commission and the high-water mark (D14, spec 9.1)
+    // ---------------------------------------------------------------------------------------
+
+    function _longGapDefaults() internal pure returns (PoolDefaults memory d) {
+        d = _defaults();
+        d.maxReportGap = 365 days;
+    }
+
+    function test_commission_onlyAboveHighWaterMark() public {
+        _stakedPool();
+        pool.exposed_setParams(_longGapDefaults());
+        uint256 markBefore = pool.highWaterMark();
+
+        IStakingPool.OracleReport memory loss = _reportAfter(1 days);
+        loss.clBalanceGwei = 92e9; // −4 CMU, within the 5 % bound
+        _submit(loss);
+        assertEq(pool.highWaterMark(), markBefore, "a loss leaves the mark");
+
+        IStakingPool.OracleReport memory recovery = _reportAfter(200 days);
+        recovery.clBalanceGwei = 96e9; // +4 CMU: back to the mark, no commission
+        _submit(recovery);
+        assertEq(splitter.calls(), 0);
+        assertEq(pool.sharesOf(recipient), 0);
+
+        IStakingPool.OracleReport memory gain = _reportAfter(100 days);
+        gain.clBalanceGwei = 97e9; // +1 CMU above the mark
+        _submit(gain);
+        uint256 commissionValue = pool.convertToAssets(pool.sharesOf(recipient));
+        assertApproxEqAbs(commissionValue, 0.1 ether, 1e6, "10 % of the 1 CMU above the mark");
+        assertGt(pool.highWaterMark(), markBefore);
+    }
+
+    function test_commission_callsSplitterWithCurrentOperator() public {
+        _stakedPool();
+        IStakingPool.OracleReport memory r = _reportAfter(7 days);
+        r.clBalanceGwei += 0.1e9;
+        _submit(r);
+        assertEq(splitter.calls(), 1);
+        assertEq(splitter.lastPool(), address(pool));
+        assertEq(splitter.lastOperator(), operator);
+        assertEq(splitter.lastShares(), pool.sharesOf(recipient));
+        assertGt(splitter.lastShares(), 0);
+    }
+
+    /// @dev The splitter hook is the report's last step (checks-effects-interactions): when it
+    ///      runs, the high-water mark is already raised.
+    function test_commission_splitterHookRunsAfterAllState() public {
+        _stakedPool();
+        uint256 markBefore = pool.highWaterMark();
+        IStakingPool.OracleReport memory r = _reportAfter(7 days);
+        r.clBalanceGwei += 0.1e9;
+        _submit(r);
+        assertGt(pool.highWaterMark(), markBefore);
+        assertEq(splitter.lastSeenHighWaterMark(), pool.highWaterMark());
+    }
+
+    function test_revertingRecipient_onlyBlocksMintingReports() public {
+        _stakedPool();
+        pool.exposed_setCommissionRecipient(address(new RevertingSplitter()));
+
+        _submit(_reportAfter(1 days)); // no rewards, no commission: applies
+
+        IStakingPool.OracleReport memory gain = _reportAfter(7 days);
+        gain.clBalanceGwei = 96.2e9;
+        vm.prank(oracle);
+        vm.expectRevert(RevertingSplitter.HookFailed.selector);
+        pool.submitReport(gain);
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Finalization through reports
+    // ---------------------------------------------------------------------------------------
+
+    function test_report_finalizesUpToRequestIdOnly() public {
+        uint256 shares = _deposit(alice, 9 ether);
+        vm.startPrank(alice);
+        uint256 a = pool.requestWithdraw(shares / 3);
+        uint256 b = pool.requestWithdraw(shares / 3);
+        uint256 c = pool.requestWithdraw(shares / 3);
+        vm.stopPrank();
+
+        IStakingPool.OracleReport memory r = _reportAfter(1 hours);
+        r.finalizeUpToRequestId = b;
+        _submit(r);
+
+        assertEq(pool.lastFinalizedRequestId(), b);
+        assertEq(uint8(pool.getWithdrawalRequest(a).status), uint8(IStakingPool.WithdrawalStatus.Finalized));
+        assertEq(uint8(pool.getWithdrawalRequest(c).status), uint8(IStakingPool.WithdrawalStatus.Pending));
+    }
+
+    function test_report_lossLowersPendingTickets() public {
+        _stakedPool();
+        pool.exposed_setCommissionBps(0);
+        uint256 shares = pool.sharesOf(alice);
+        vm.prank(alice);
+        uint256 id = pool.requestWithdraw(shares / 50);
+        uint256 maxAssets = pool.getWithdrawalRequest(id).maxAssets;
+
+        IStakingPool.OracleReport memory r = _reportAfter(1 days);
+        r.clBalanceGwei = 92e9;
+        r.finalizeUpToRequestId = id;
+        _submit(r);
+
+        assertLt(pool.getWithdrawalRequest(id).assets, maxAssets);
+    }
+}
