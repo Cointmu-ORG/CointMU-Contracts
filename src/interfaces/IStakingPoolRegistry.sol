@@ -30,7 +30,8 @@ interface IStakingPoolRegistry {
         address operator;
         address oracle;
         address guardian;
-        /// The commission splitter (ICommissionSplitter, D9).
+        /// The commission splitter (ICommissionSplitter, D9). Must equal `commissionSplitter()`,
+        /// else `createPool` reverts with InvalidCommissionRecipient.
         address commissionRecipient;
         /// Starting commission; must be <= the pool's immutable cap (2000 bps, D2). Default
         /// 1000 bps (10 %).
@@ -83,10 +84,13 @@ interface IStakingPoolRegistry {
     error CommissionAboveCap(uint16 bps, uint16 cap);
     /// @notice The status change is not allowed (for example, to None).
     error InvalidStatus(PoolStatus status);
-    /// @notice msg.value of `createPool` is not exactly `seedAssets()`.
+    /// @notice msg.value of `createPool` is not exactly `seedAssets()`. The constructor raises
+    ///         `InvalidSeed(0, 0)` for a zero seed.
     error InvalidSeed(uint256 sent, uint256 required);
     /// @notice A pagination limit above `maxPageSize()`.
     error PageLimitTooLarge(uint256 limit, uint256 max);
+    /// @notice `createPool` was given a commission recipient other than `commissionSplitter()`.
+    error InvalidCommissionRecipient(address recipient, address expected);
 
     // ---------------------------------------------------------------------------------------
     // Owner
@@ -127,6 +131,10 @@ interface IStakingPoolRegistry {
 
     /// @notice The UpgradeableBeacon every pool proxy points to.
     function beacon() external view returns (address);
+
+    /// @notice The ICommissionSplitter every pool is created with as `commissionRecipient`
+    ///         (D9). Deployed by the registry's constructor, so the two are bound for life.
+    function commissionSplitter() external view returns (address);
 
     /// @notice Registry owner (the governance timelock).
     function owner() external view returns (address);

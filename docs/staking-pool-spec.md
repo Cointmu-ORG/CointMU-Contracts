@@ -59,6 +59,7 @@ flowchart LR
     TL -- "createPool / status" --> R[StakingPoolRegistry]
     TL -- "upgradeTo" --> B[UpgradeableBeacon]
     R -- "deploys" --> P
+    R -- "deploys once (constructor)" --> CS
     P -. "implementation()" .-> B
     P -- "deposit()" --> DC[Deposit contract<br/>0x0000…219ab5…7705Fa]
     P -- "exit / partial request" --> WR[EIP-7002 contract<br/>0x0000…0961Ef…c007002]
@@ -621,7 +622,7 @@ the fee is shared between node operators and the DAO treasury). Interface:
 
 | | |
 |---|---|
-| Deployment | One splitter for all pools, deployed before the first pool. `createPool` passes its address as `commissionRecipient` |
+| Deployment | One splitter for all pools, deployed by the registry's constructor (`commissionSplitter()`). `createPool` refuses any other `commissionRecipient` (`InvalidCommissionRecipient`) |
 | Split | `operatorShareBps()` to the pool's operator, the rest to `treasury()`. Starts at 5000: **50 % operator, 50 % team treasury** |
 | Owner | The governance `TimelockController`. `setOperatorShareBps` and `setTreasury` wait for the timelock delay |
 | Attribution | **Per report.** The operator, ratio and treasury in effect when a report mints the commission decide who owns it, for good |
@@ -778,7 +779,14 @@ stateDiagram-v2
 - `getPools(offset, limit)` returns `PoolInfo` rows with live figures read from each pool (name,
   operator, commission, total stake, status, paused flag, validator count), plus `total` for
   pagination. `limit <= maxPageSize()`.
-- `getPool(pool)`, `isPool(pool)`, `poolsOf(operator)`, `beacon()`.
+- `getPool(pool)`, `isPool(pool)`, `poolsOf(operator)`, `beacon()`, `commissionSplitter()`.
+- **Commission recipient.** The registry's constructor deploys the commission splitter (9.1),
+  bound to this registry, and keeps its address as an immutable `commissionSplitter()`.
+  `createPool` reverts with `InvalidCommissionRecipient(recipient, expected)` unless
+  `params.commissionRecipient` is that splitter. Pools created later by the owner Safe through
+  the timelock, without the deploy script, get the same check. Registry and splitter are
+  therefore deployed, and replaced, together.
+- The constructor rejects `seedAssets == 0` (`InvalidSeed(0, 0)`); D13 sets 1 CMU.
 - The pool name is set at creation and fixed in v1, so the registry and the pool never disagree.
 
 ## 12. Safety
@@ -808,7 +816,7 @@ requests, claims and exits stay open in every case.
 | Fee refund in exit functions | `msg.sender` | Same lock; refund last |
 | Beacon deposit | Deposit contract (system, fixed address) | Fixed address, value from the buffer accounting |
 | Exit / partial request | EIP-7002 contract (system, fixed address) | Exact fee, failed call reverts (`ExitRequestFailed`) |
-| `onCommissionMinted` in a report | The commission splitter (`commissionRecipient`, set by the timelocked owner) | Called after the shares are minted; the splitter only writes its own storage and cannot call back into the pool (9.1) |
+| `onCommissionMinted` in a report | The commission splitter (`commissionRecipient`): the registry's own splitter at creation (11); only the timelocked owner can change it later | Called after the shares are minted; the splitter only writes its own storage and cannot call back into the pool (9.1) |
 
 All state-changing externals share one lock. Views read no external contracts except the
 registry's `getPools`, which only calls registry pools.
@@ -873,6 +881,7 @@ keep working.
 | Owner / timelock | Malicious upgrade or parameter change | Total loss | Delay of at least the worst-case withdrawal time, guardian cancels, public announcement (12.3) | Users who cannot exit within the delay |
 | Owner / timelock | Change the splitter's ratio or treasury | Moves commission between operator and treasury; user CMU is not affected | Timelock delay; applies only to commission minted after the change, never to commission already earned (9.1) | None for users. A treasury replaced after a key leak keeps the shares attributed to it, so the treasury should be a multisig |
 | Owner / timelock | Replace an operator to redirect commission they already earned | The old operator loses earned commission | Commission is attributed per report to the operator of that report; a replacement only affects later reports (9.1) | An operator replaced for misconduct also keeps what it earned before (no clawback) |
+| Owner / timelock | Create a pool with a commission recipient other than the splitter, by mistake or on purpose | Commission bypasses the operator/treasury split; a recipient whose hook reverts (or an EOA) blocks reports that mint commission | `createPool` refuses any recipient but the registry's own splitter (`InvalidCommissionRecipient`, 11), for pools created at deploy time and later | None at creation; a later change goes through the row below |
 | Owner / timelock | Point `commissionRecipient` at a contract whose `onCommissionMinted` reverts | Reports that mint commission revert; finalization stalls | Timelock delay; the splitter's hook only writes storage (9.1) | Stall until the owner sets a working recipient (timelock delay) |
 | Anyone | Call the splitter's open functions | Redeem commission early, or for another payee | CMU only moves pool → splitter → the payee the shares are attributed to; payees pull (9.1) | None known |
 | Anyone | Call `onCommissionMinted` directly | Attribute shares the splitter never received | Only registry pools may call (`UnknownPool`) | None known |
