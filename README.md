@@ -61,11 +61,19 @@ three external libraries: `ValidatorLogic`, `ExitLogic` and `ReportChecks`.
      initializers.
   3. The timelock calls `UpgradeableBeacon.upgradeTo(newImplementation)`. Every pool switches at
      once; pool addresses, and so withdrawal credentials, do not change.
-- **Layout rules.** Only append fields to the end of `Layout`. Never reorder, remove or retype a
-  field: another field's offset would move. `test/pool/Upgrade.t.sol` pins the field offsets
-  before and after an upgrade, and checks that every view reads the same afterwards. New library
-  code must use the same `Layout`. Because a library is called by the implementation it is
-  linked into, an old implementation never runs a new library.
+- **Layout rules.**
+  - Only append fields to the end of `Layout`. Never reorder, remove or retype a field: another
+    field's offset would move.
+  - `params` (`PoolDefaults`) is the last field on purpose. It may grow at its end only while
+    no field follows it. Once a field is appended after it, add new parameters as new fields.
+  - Never change `IStakingPool.Validator`. It is an array element, so a different size moves
+    every validator after the first.
+  - `WithdrawalRequest` and `ExitClock` are mapping values: they may only grow at their end.
+  - `test/pool/Upgrade.t.sol` puts a value in every field, then pins every offset (mapping and
+    array slots included) before and after an upgrade. It also checks that every view reads
+    the same afterwards.
+  - New library code must use the same `Layout`. Because a library is called by the
+    implementation it is linked into, an old implementation never runs a new library.
 - **Size.** CI fails if any deployable contract in `src/`, the libraries included, reaches the
   EIP-170 limit of 24 576 bytes.
 
