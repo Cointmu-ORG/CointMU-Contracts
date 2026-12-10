@@ -106,6 +106,7 @@ contract StakingPoolRegistry is IStakingPoolRegistry {
 
     /// @inheritdoc IStakingPoolRegistry
     function isPool(address pool) external view returns (bool) {
+        // slither-disable-next-line timestamp (triaged in docs/static-analysis.md)
         return _listings[pool].status != PoolStatus.None;
     }
 
@@ -117,6 +118,7 @@ contract StakingPoolRegistry is IStakingPoolRegistry {
         pools = new address[](count);
         uint256 found;
         for (uint256 i; i < count; ++i) {
+            // slither-disable-next-line calls-loop (triaged in docs/static-analysis.md)
             if (IStakingPool(_pools[i]).operator() == operator) pools[found++] = _pools[i];
         }
         // Shrink the array to the matches; `found` never exceeds the allocated length.
@@ -149,6 +151,7 @@ contract StakingPoolRegistry is IStakingPoolRegistry {
     }
 
     function _info(address pool) internal view returns (PoolInfo memory info) {
+        // slither-disable-next-line calls-loop (triaged in docs/static-analysis.md)
         IStakingPool.PoolSummary memory s = IStakingPool(pool).poolSummary();
         Listing storage listing = _listings[pool];
         info = PoolInfo({

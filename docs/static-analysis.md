@@ -26,6 +26,11 @@ docs/static-analysis.md)`, and the reason is in this table. No detector is turne
 | `calls-loop` | `ExitLogic._request` | Calls only the EIP-7002 system contract (fixed address, not user-controlled) once per validator id in a caller-sized batch. A failure reverts the batch with `ExitRequestFailed(id)`; nothing can block other users. |
 | `calls-loop` | `ValidatorLogic._beaconDeposit` | Calls only the beacon deposit contract (fixed address) once per validator in an operator-sized batch. A failure reverts the batch. |
 | `reentrancy-events` | `ExitLogic.requestExits` | Inside the loop, each event is emitted before its own EIP-7002 call; slither flags it against the previous iteration's call. The target is the fixed system contract, and every entry point runs under the pool's reentrancy lock. |
+| `arbitrary-send-eth`, `missing-zero-check` | `CommissionSplitter.release` | Pull payment (spec 9.1): sends a payee only its own credit, never to the caller, after zeroing it. `payee` cannot be zero with a credit: operators and treasuries are never zero, and a request's payee is set only by `requestRedeem`. A rejected send reverts (`TransferFailed`) and blocks only that payee. Re-entry finds a zero credit (`test_release_reentryPaysOnce`). |
+| `missing-zero-check` | `CommissionSplitter.claimRedeem` (`_claimingPool = pool`) | `pool` has just passed `registry.isPool`, which is never true for the zero address. |
+| `reentrancy-benign`, `reentrancy-events` | `CommissionSplitter.requestRedeem`, `claimRedeem` | The request id and the claimed assets are return values of the pool call, so they are recorded after it. The callee is a registry pool (checked with `isPool`): the `StakingPool` implementation behind the beacon, whose `requestWithdraw` and `claim` run under its reentrancy lock and call nothing back except the plain CMU transfer, which the splitter's `receive` only accepts. |
+| `calls-loop` | `StakingPoolRegistry._info` (in `getPools`), `poolsOf` | Views that read registry pools only (`poolSummary`, `operator`), one call per row; `getPools` is capped at 100 rows. Pools are created by the owner only (D7). |
+| `timestamp` | `StakingPoolRegistry.isPool` | False positive: the comparison is on the listing status enum; `createdAt` shares its storage slot. |
 | `timestamp` | `ExitLogic.selectForcedExits` (`MIN_EXIT_AGE`, partial cooldown of 9 216 slots), `PoolExits._forcedExitCount` (`forcedExitDelay`), `PoolGovernance.applyCommission` (commission timelock), `ValidatorLogic.checkUpdates` (`EXIT_REQUEST_TIMEOUT`) | Delays of hours to days (devnet 1 h, D13). A proposer can move `block.timestamp` by a few seconds at most, which changes nothing that matters at that scale. |
 
 ## Informational (do not fail CI)
@@ -38,4 +43,6 @@ docs/static-analysis.md)`, and the reason is in this table. No detector is turne
 | `low-level-calls` | `ExitLogic._request` | EIP-7002 is called with raw calldata `pubkey ++ uint64 amount` (spec 7); it has no Solidity ABI. The result is checked. |
 | `low-level-calls` | `PoolExits._exitFee` | The EIP-7002 fee read is a `staticcall` with empty calldata; the result must be one 32-byte word. |
 | `low-level-calls` | `PoolWithdrawals._sendToCaller` | Plain CMU transfer with all gas, result checked (see `arbitrary-send-eth`). |
+| `assembly` | `StakingPoolRegistry.poolsOf` | Shrinks the result array to the number of matches (`memory-safe`). |
+| `low-level-calls` | `CommissionSplitter.release` | Plain CMU transfer with all gas, result checked (see `arbitrary-send-eth`). |
 | `naming-convention` | `StakingPoolStorage.GENESIS_TIME`, `SECONDS_PER_SLOT` | Immutables are named like constants (UPPER_CASE) throughout this codebase. |
