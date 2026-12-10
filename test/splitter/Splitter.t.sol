@@ -317,12 +317,14 @@ contract SplitterTest is RegistryFixture {
     function test_receive_refusesPlainCmu() public {
         vm.deal(alice, 1 ether);
         vm.prank(alice);
-        (bool success,) = address(splitter).call{value: 1 ether}("");
+        (bool success, bytes memory data) = address(splitter).call{value: 1 ether}("");
         assertFalse(success, "a plain transfer");
+        assertEq(data, abi.encodeWithSelector(ICommissionSplitter.Unauthorized.selector, alice));
 
         vm.deal(address(pool), address(pool).balance + 1 ether);
         vm.prank(address(pool));
-        (success,) = address(splitter).call{value: 1 ether}("");
+        (success, data) = address(splitter).call{value: 1 ether}("");
         assertFalse(success, "a pool outside claimRedeem");
+        assertEq(data, abi.encodeWithSelector(ICommissionSplitter.Unauthorized.selector, address(pool)));
     }
 }
