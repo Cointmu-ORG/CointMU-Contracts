@@ -74,6 +74,12 @@ flowchart LR
 Each pool is a `BeaconProxy`. Its address is fixed forever, because it is baked into the
 withdrawal credentials of every validator the pool funds.
 
+The implementation links three stateless external libraries (`ValidatorLogic`, `ExitLogic`,
+`ReportChecks`) to stay under the EIP-170 size limit. They run by `DELEGATECALL` on the pool's
+ERC-7201 storage and hold no state of their own. An upgrade deploys new libraries (if they
+changed) and a new implementation linked to them, then points the beacon at it; see
+[Upgrades](../README.md#upgrades) in the README.
+
 ## 3. Roles
 
 | Role | Who (decided) | Can | Cannot |

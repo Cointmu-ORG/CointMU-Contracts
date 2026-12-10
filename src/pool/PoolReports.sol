@@ -6,6 +6,7 @@ import {ICommissionSplitter} from "../interfaces/ICommissionSplitter.sol";
 import {IStakingPool} from "../interfaces/IStakingPool.sol";
 import {PoolConstants} from "./PoolConstants.sol";
 import {PoolWithdrawals} from "./PoolWithdrawals.sol";
+import {ReportChecks} from "./ReportChecks.sol";
 import {ReportMath} from "./ReportMath.sol";
 
 /// @title PoolReports
@@ -14,15 +15,6 @@ import {ReportMath} from "./ReportMath.sol";
 ///         finalization of the withdrawal queue.
 abstract contract PoolReports is PoolWithdrawals {
     using SafeCast for uint256;
-
-    /// @dev Valuation of one report. `el` is the recognised part of `elReceivedWei`.
-    struct Assessment {
-        uint256 pre;
-        uint256 post;
-        uint256 el;
-        uint256 deferred;
-        int256 rewards;
-    }
 
     /// @inheritdoc IStakingPool
     function submitReport(OracleReport calldata report) external nonReentrant {
@@ -34,10 +26,9 @@ abstract contract PoolReports is PoolWithdrawals {
         }
         _checkReport(report);
 
-        Assessment memory a = _assess(report);
-        if (a.rewards > 0 && !_boundRise(report, a)) return;
-        if (a.rewards < 0 && !_boundLoss(report, a)) return;
-        _applyReport(report, a);
+        (bool applies, ReportChecks.Assessment memory a) =
+            ReportChecks.applyBounds(_layout(), report, _assess(report), SECONDS_PER_SLOT);
+        if (applies) _applyReport(report, a);
     }
 
     /// @inheritdoc IStakingPool
@@ -90,83 +81,20 @@ abstract contract PoolReports is PoolWithdrawals {
         if (msg.sender != l.guardian && msg.sender != l.owner) revert Unauthorized(msg.sender);
     }
 
-    /// @dev Structural checks (spec 5.5): a failure reverts and changes nothing.
+    /// @dev Structural checks (spec 5.5), then the validator lists: a failure reverts and
+    ///      changes nothing.
     function _checkReport(OracleReport calldata r) internal view {
-        Layout storage l = _layout();
-        if (r.refSlot <= l.lastRefSlot) revert StaleReport(r.refSlot, l.lastRefSlot);
-        uint64 slot = _currentSlot();
-        if (r.refSlot > slot) revert ReportOutOfBounds(PoolConstants.CHECK_REF_SLOT_IN_FUTURE, r.refSlot, slot);
-        if (r.clProcessedDepositsGwei < l.clProcessedDepositsGwei || r.clProcessedDepositsGwei > l.totalDepositedGwei) {
-            revert ReportOutOfBounds(
-                PoolConstants.CHECK_PROCESSED_DEPOSITS, r.clProcessedDepositsGwei, l.totalDepositedGwei
-            );
-        }
-        uint256 unaccounted = address(this).balance - l.accountedBalance;
-        if (r.elReceivedWei > unaccounted) {
-            revert ReportOutOfBounds(PoolConstants.CHECK_EL_RECEIVED, r.elReceivedWei, unaccounted);
-        }
+        ReportChecks.checkStructure(_layout(), r, _currentSlot());
         _checkValidatorUpdates(r);
     }
 
-    function _assess(OracleReport calldata r) internal view returns (Assessment memory a) {
+    function _assess(OracleReport calldata r) internal view returns (ReportChecks.Assessment memory a) {
         Layout storage l = _layout();
         uint256 inFlight = uint256(l.totalDepositedGwei - r.clProcessedDepositsGwei) * PoolConstants.WEI_PER_GWEI;
         a.pre = _totalAssets();
         a.el = r.elReceivedWei;
         a.post = _bufferedAssets() + a.el + uint256(r.clBalanceGwei) * PoolConstants.WEI_PER_GWEI + inFlight;
         a.rewards = a.post.toInt256() - a.pre.toInt256();
-    }
-
-    /// @dev Rise bound: defers the excess from `elReceivedWei` if it can, else holds.
-    /// @return applies False when the report was held.
-    function _boundRise(OracleReport calldata r, Assessment memory a) internal returns (bool applies) {
-        Layout storage l = _layout();
-        uint256 elapsed = uint256(r.refSlot - l.lastRefSlot) * SECONDS_PER_SLOT;
-        uint256 limit = ReportMath.maxRise(a.pre, l.params.maxRewardAprBps, elapsed, l.params.maxReportGap);
-        uint256 rise = uint256(a.rewards);
-        if (rise <= limit) return true;
-
-        uint256 excess = rise - limit;
-        if (excess > a.el) {
-            _hold(r, PoolConstants.REASON_MAX_RISE, rise, limit);
-            return false;
-        }
-        a.el -= excess;
-        a.deferred = excess;
-        a.post -= excess;
-        a.rewards = limit.toInt256();
-        return true;
-    }
-
-    /// @dev Loss bound: holds, unless a held loss is confirmed by this later report.
-    /// @return applies False when the report was held.
-    function _boundLoss(OracleReport calldata r, Assessment memory a) internal returns (bool applies) {
-        Layout storage l = _layout();
-        uint256 loss = uint256(-a.rewards);
-        uint256 limit = ReportMath.maxLoss(a.pre, l.params.maxLossBps);
-        if (loss <= limit) return true;
-
-        bool isConfirmingLoss = l.heldReportHash != bytes32(0) && l.heldReason == PoolConstants.REASON_MAX_LOSS
-            && r.refSlot >= l.firstHeldRefSlot + l.params.lossConfirmSlots;
-        if (isConfirmingLoss) {
-            emit HeldReportConfirmed(r.refSlot, msg.sender);
-            return true;
-        }
-        _hold(r, PoolConstants.REASON_MAX_LOSS, loss, limit);
-        return false;
-    }
-
-    function _hold(OracleReport calldata r, bytes32 reason, uint256 value, uint256 limit) internal {
-        Layout storage l = _layout();
-        // A loss window keeps counting from the first held loss; anything else starts a new one.
-        bool isLossWindowOpen = l.heldReportHash != bytes32(0) && l.heldReason == PoolConstants.REASON_MAX_LOSS
-            && reason == PoolConstants.REASON_MAX_LOSS;
-        if (!isLossWindowOpen) l.firstHeldRefSlot = r.refSlot;
-        bytes32 reportHash = keccak256(abi.encode(r));
-        l.heldReportHash = reportHash;
-        l.heldRefSlot = r.refSlot;
-        l.heldReason = reason;
-        emit ReportHeld(r.refSlot, reportHash, reason, value, limit);
     }
 
     function _clearHold() internal {
@@ -177,7 +105,7 @@ abstract contract PoolReports is PoolWithdrawals {
         l.heldReason = bytes32(0);
     }
 
-    function _applyReport(OracleReport calldata r, Assessment memory a) internal {
+    function _applyReport(OracleReport calldata r, ReportChecks.Assessment memory a) internal {
         Layout storage l = _layout();
         l.accountedBalance += a.el;
         l.clBalanceGwei = r.clBalanceGwei;
@@ -192,11 +120,16 @@ abstract contract PoolReports is PoolWithdrawals {
         emit ReportApplied(
             r.refSlot, r.clBalanceGwei, a.rewards, commissionShares, a.deferred, _totalAssets(), l.totalShares
         );
+        // Last, after every state change: attribute the commission in the splitter (spec 9.1).
+        // A reverting splitter reverts the report.
+        if (commissionShares > 0) {
+            ICommissionSplitter(l.commissionRecipient).onCommissionMinted(l.operator, commissionShares);
+        }
     }
 
-    /// @dev Mints commission shares for rewards above the high-water mark, attributes them in the
-    ///      splitter (spec 9.1), then raises the mark to the new price if it is higher.
-    function _chargeCommission(Assessment memory a) internal returns (uint256 shares) {
+    /// @dev Mints commission shares for rewards above the high-water mark, then raises the mark
+    ///      to the new price if it is higher. The splitter hook runs at the end of _applyReport.
+    function _chargeCommission(ReportChecks.Assessment memory a) internal returns (uint256 shares) {
         Layout storage l = _layout();
         if (a.rewards > 0) {
             uint256 sharesPlusVirtual = l.totalShares + PoolConstants.VIRTUAL_SHARES;
@@ -205,11 +138,7 @@ abstract contract PoolReports is PoolWithdrawals {
             );
             if (commission > 0) shares = ReportMath.commissionShares(commission, a.post, sharesPlusVirtual);
         }
-        if (shares > 0) {
-            address recipient = l.commissionRecipient;
-            _mint(recipient, shares);
-            ICommissionSplitter(recipient).onCommissionMinted(l.operator, shares);
-        }
+        if (shares > 0) _mint(l.commissionRecipient, shares);
         uint256 price = _sharePriceCeil();
         if (price > l.highWaterMark) l.highWaterMark = price;
     }

@@ -19,6 +19,8 @@ contract WithdrawalRequestsMock {
         isFailing = isFailing_;
     }
 
+    /// @dev No receive(): like the real contract, empty calldata must reach the fee read here
+    ///      (solc warning 3628 is expected for this mock).
     fallback(bytes calldata input) external payable returns (bytes memory) {
         if (input.length == 0) return abi.encode(fee);
         require(!isFailing && input.length == 56 && msg.value >= fee, "request rejected");

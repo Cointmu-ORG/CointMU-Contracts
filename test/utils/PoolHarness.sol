@@ -2,17 +2,14 @@
 pragma solidity 0.8.39;
 
 import {IStakingPoolRegistry} from "../../src/interfaces/IStakingPoolRegistry.sol";
-import {PoolExits} from "../../src/pool/PoolExits.sol";
+import {StakingPool} from "../../src/pool/StakingPool.sol";
 import {ValidatorState} from "../../src/pool/ValidatorState.sol";
-import {PoolDefaults, StakingPoolStorage} from "../../src/pool/StakingPoolStorage.sol";
+import {PoolDefaults} from "../../src/pool/StakingPoolStorage.sol";
 
-/// @dev Test-only concrete pool over the modules built so far. `exposed_*` functions set state
-///      that later modules own. Functions of modules not built yet revert with NotBuiltYet; each
-///      task deletes the stubs it implements, and Task 7 replaces this harness with StakingPool.
-contract PoolHarness is PoolExits {
-    error NotBuiltYet();
-
-    constructor(uint64 genesisTime, uint64 secondsPerSlot) StakingPoolStorage(genesisTime, secondsPerSlot) {}
+/// @dev Test-only StakingPool with `exposed_*` functions that read and set internal state
+///      directly. Unit tests use it; Upgrade.t.sol tests the real StakingPool behind a proxy.
+contract PoolHarness is StakingPool {
+    constructor(uint64 genesisTime, uint64 secondsPerSlot) StakingPool(genesisTime, secondsPerSlot) {}
 
     // ---------------------------------------------------------------------------------------
     // Exposed internals
@@ -140,6 +137,10 @@ contract PoolHarness is PoolExits {
         ValidatorState.setStatus(_layout(), validatorId, status);
     }
 
+    function exposed_paramsSample() external view returns (uint256 vettedKeyLimit, uint256 bufferTargetBps) {
+        return (_layout().params.vettedKeyLimit, _layout().params.bufferTargetBps);
+    }
+
     function exposed_setStakedAt(uint256 validatorId, uint64 time) external {
         _layout().stakedAt[validatorId] = time;
     }
@@ -151,104 +152,4 @@ contract PoolHarness is PoolExits {
     // ---------------------------------------------------------------------------------------
     // Stubs for modules not built yet
     // ---------------------------------------------------------------------------------------
-
-    function proposeCommission(uint16) external pure {
-        revert NotBuiltYet();
-    }
-
-    function applyCommission() external pure {
-        revert NotBuiltYet();
-    }
-
-    function pauseDeposits() external pure {
-        revert NotBuiltYet();
-    }
-
-    function unpauseDeposits() external pure {
-        revert NotBuiltYet();
-    }
-
-    function pauseReports() external pure {
-        revert NotBuiltYet();
-    }
-
-    function unpauseReports() external pure {
-        revert NotBuiltYet();
-    }
-
-    function cancelCommission() external pure {
-        revert NotBuiltYet();
-    }
-
-    function setCommissionRecipient(address) external pure {
-        revert NotBuiltYet();
-    }
-
-    function setRole(bytes32, address) external pure {
-        revert NotBuiltYet();
-    }
-
-    function setParameter(bytes32, uint256) external pure {
-        revert NotBuiltYet();
-    }
-
-    function poolSummary() external pure returns (PoolSummary memory) {
-        revert NotBuiltYet();
-    }
-
-    function positionOf(address) external pure returns (Position memory) {
-        revert NotBuiltYet();
-    }
-
-    function name() external pure returns (string memory) {
-        revert NotBuiltYet();
-    }
-
-    function commissionBps() external pure returns (uint16) {
-        revert NotBuiltYet();
-    }
-
-    function maxCommissionBps() external pure returns (uint16) {
-        revert NotBuiltYet();
-    }
-
-    function commissionTimelock() external pure returns (uint64) {
-        revert NotBuiltYet();
-    }
-
-    function pendingCommission() external pure returns (uint16, uint64) {
-        revert NotBuiltYet();
-    }
-
-    function commissionRecipient() external pure returns (address) {
-        revert NotBuiltYet();
-    }
-
-    function owner() external pure returns (address) {
-        revert NotBuiltYet();
-    }
-
-    function operator() external pure returns (address) {
-        revert NotBuiltYet();
-    }
-
-    function oracle() external pure returns (address) {
-        revert NotBuiltYet();
-    }
-
-    function guardian() external pure returns (address) {
-        revert NotBuiltYet();
-    }
-
-    function depositsPaused() external pure returns (bool) {
-        revert NotBuiltYet();
-    }
-
-    function reportsPaused() external pure returns (bool) {
-        revert NotBuiltYet();
-    }
-
-    function registry() external pure returns (address) {
-        revert NotBuiltYet();
-    }
 }

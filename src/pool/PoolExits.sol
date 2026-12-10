@@ -89,7 +89,7 @@ abstract contract PoolExits is PoolValidators {
 
     function _refundExcess(uint256 spent) private {
         uint256 excess = msg.value - spent;
-        if (excess > 0) _sendValue(msg.sender, excess);
+        if (excess > 0) _sendToCaller(excess);
     }
 
     /// @dev EIP-7002 fee read: a call with empty calldata (spec 7).
@@ -110,6 +110,7 @@ abstract contract PoolExits is PoolValidators {
     /// @dev ceil((pending - buffered - exiting × 32 CMU) / 32 CMU) once eligible (spec 7.1 rule 4).
     function _forcedExitCount() private view returns (uint256) {
         uint64 eligibleAt = _forcedExitEligibleAt();
+        // slither-disable-next-line timestamp (triaged in docs/static-analysis.md)
         if (eligibleAt == 0 || block.timestamp < eligibleAt) return 0;
         Layout storage l = _layout();
         uint256 covered = _bufferedAssets() + uint256(l.exitingValidators) * STAKE_WEI;

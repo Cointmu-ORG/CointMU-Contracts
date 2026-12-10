@@ -28,8 +28,9 @@ library ExitLogic {
             }
             // Re-stamps updatedAt on a repeat request: EXIT_REQUEST_TIMEOUT counts from the last one.
             l.setStatus(id, IStakingPool.ValidatorStatus.ExitRequested);
-            bytes memory pubkey = _request(l, id, 0, fee);
-            emit IStakingPool.ValidatorExitRequested(id, pubkey, isForced, fee);
+            // slither-disable-next-line reentrancy-events (triaged in docs/static-analysis.md)
+            emit IStakingPool.ValidatorExitRequested(id, l.validators[id].pubkey, isForced, fee);
+            _request(l, id, 0, fee);
         }
     }
 
@@ -38,8 +39,8 @@ library ExitLogic {
         external
     {
         l.requireStatus(id, IStakingPool.ValidatorStatus.Staked);
-        bytes memory pubkey = _request(l, id, amountGwei, fee);
-        emit IStakingPool.PartialWithdrawalRequested(id, pubkey, amountGwei, fee);
+        emit IStakingPool.PartialWithdrawalRequested(id, l.validators[id].pubkey, amountGwei, fee);
+        _request(l, id, amountGwei, fee);
     }
 
     /// @notice Up to `count` Staked validators staked at least `minExitAge` ago, lowest ids first.
@@ -55,6 +56,7 @@ library ExitLogic {
         uint256 minExitAge = l.params.minExitAge;
         for (uint256 id; id < total && found < count; ++id) {
             if (l.validators[id].status != IStakingPool.ValidatorStatus.Staked) continue;
+            // slither-disable-next-line timestamp (triaged in docs/static-analysis.md)
             if (l.stakedAt[id] + minExitAge > block.timestamp) continue;
             ids[found] = id;
             ++found;
@@ -65,11 +67,9 @@ library ExitLogic {
     }
 
     /// @dev Calls EIP-7002 with `pubkey ++ uint64 amount (big-endian)` and exactly `fee`.
-    function _request(StakingPoolStorage.Layout storage l, uint256 id, uint64 amountGwei, uint256 fee)
-        private
-        returns (bytes memory pubkey)
-    {
-        pubkey = l.validators[id].pubkey;
+    function _request(StakingPoolStorage.Layout storage l, uint256 id, uint64 amountGwei, uint256 fee) private {
+        bytes memory pubkey = l.validators[id].pubkey;
+        // slither-disable-next-line calls-loop (triaged in docs/static-analysis.md)
         (bool isOk,) = PoolConstants.WITHDRAWAL_REQUESTS.call{value: fee}(abi.encodePacked(pubkey, amountGwei));
         if (!isOk) revert IStakingPool.ExitRequestFailed(id);
     }

@@ -381,6 +381,18 @@ contract PoolReportsTest is PoolFixture {
         assertGt(splitter.lastShares(), 0);
     }
 
+    /// @dev The splitter hook is the report's last step (checks-effects-interactions): when it
+    ///      runs, the high-water mark is already raised.
+    function test_commission_splitterHookRunsAfterAllState() public {
+        _stakedPool();
+        uint256 markBefore = pool.highWaterMark();
+        IStakingPool.OracleReport memory r = _reportAfter(7 days);
+        r.clBalanceGwei += 0.1e9;
+        _submit(r);
+        assertGt(pool.highWaterMark(), markBefore);
+        assertEq(splitter.lastSeenHighWaterMark(), pool.highWaterMark());
+    }
+
     function test_revertingRecipient_onlyBlocksMintingReports() public {
         _stakedPool();
         pool.exposed_setCommissionRecipient(address(new RevertingSplitter()));

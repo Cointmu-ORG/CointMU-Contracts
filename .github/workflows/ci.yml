@@ -21,6 +21,8 @@ env:
   FOUNDRY_VERSION: v1.10.1
   EXPECTED_SOLC: 0.8.39
   EXPECTED_EVM: osaka
+  # EIP-170 runtime code limit; the size gate fails at or above it.
+  MAX_RUNTIME_BYTES: 24576
 
 jobs:
   build:
@@ -53,9 +55,33 @@ jobs:
         run: forge fmt --check
 
       - name: Build
-        # The EIP-170 size gate applies to deployable contracts in src/. Test helpers (such as the
-        # pool test harness) are compiled by the test step and may be larger.
-        run: forge build --sizes --skip './test/**' --skip './script/**'
+        run: forge build --skip './test/**' --skip './script/**'
+
+      - name: Check contract sizes (EIP-170)
+        # Every deployable artifact of src/, the linked libraries included (`forge build --sizes`
+        # leaves libraries out), must stay below 24 576 bytes of runtime code. The pool and its
+        # libraries must be present, so the gate cannot pass on an empty build. Test helpers
+        # (such as the pool test harness) are not deployed and are not checked.
+        run: |
+          set -euo pipefail
+          shopt -s globstar
+          for required in StakingPool ValidatorLogic ExitLogic ReportChecks; do
+            [[ -f "out/$required.sol/$required.json" ]] || { echo "::error::missing artifact $required"; exit 1; }
+          done
+          status=0
+          for source in src/**/*.sol; do
+            name=$(basename "$source" .sol)
+            artifact="out/$name.sol/$name.json"
+            hex=$(jq -r '.deployedBytecode.object' "$artifact")
+            size=$(( (${#hex} - 2) / 2 ))
+            (( size > 0 )) || continue
+            echo "$name: $size bytes (limit $MAX_RUNTIME_BYTES)"
+            if (( size >= MAX_RUNTIME_BYTES )); then
+              echo "::error file=$source::$name runtime is $size bytes, limit is below $MAX_RUNTIME_BYTES"
+              status=1
+            fi
+          done
+          exit "$status"
 
       - name: Check compiler and EVM version of the artifacts
         run: |

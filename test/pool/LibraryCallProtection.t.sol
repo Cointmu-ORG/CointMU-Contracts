@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.39;
 
+import {IStakingPool} from "../../src/interfaces/IStakingPool.sol";
 import {ExitLogic} from "../../src/pool/ExitLogic.sol";
+import {ReportChecks} from "../../src/pool/ReportChecks.sol";
 import {ValidatorLogic} from "../../src/pool/ValidatorLogic.sol";
 import {PoolFixture} from "../utils/PoolFixture.sol";
 
@@ -38,6 +40,15 @@ contract LibraryCallProtectionTest is PoolFixture {
         uint256 slot = uint256(pool.exposed_storageSlot());
         _directAndDelegated(
             address(ExitLogic), abi.encodeWithSelector(ExitLogic.requestExits.selector, slot, new uint256[](0), 1, true)
+        );
+    }
+
+    function test_reportChecks_directCallReverts() public {
+        uint256 slot = uint256(pool.exposed_storageSlot());
+        IStakingPool.OracleReport memory r;
+        ReportChecks.Assessment memory a;
+        _directAndDelegated(
+            address(ReportChecks), abi.encodeWithSelector(ReportChecks.applyBounds.selector, slot, r, a, uint256(6))
         );
     }
 }

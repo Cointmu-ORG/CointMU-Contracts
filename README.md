@@ -5,16 +5,16 @@ pool: users delegate CMU to a pool run by an operator, and the pool owns its val
 withdrawal credentials.
 
 > [!WARNING]
-> **Unaudited. Not deployed. Not for production.** This repo holds a design spec and Solidity
-> interfaces only. Nothing here has been implemented, audited or deployed to any network. Do not
-> send funds to any address that claims to be a CointMU staking pool built from this repo.
+> **Unaudited. Not deployed. Not for production.** The staking pool is work in progress. Nothing
+> here has been audited or deployed to any network. Do not send funds to any address that claims
+> to be a CointMU staking pool built from this repo.
 
 ## Layout
 
 ```
 docs/            specs (start with docs/staking-pool-spec.md) and plans
 src/interfaces/  Solidity interfaces (the public ABI)
-src/             contracts (work in progress, unaudited)
+src/pool/        staking pool: StakingPool, its modules and linked libraries (unaudited)
 test/            Foundry tests
 lib/             pinned dependencies (git submodules): OpenZeppelin Contracts v5.6.1, forge-std v1.17.0
 foundry.toml     Foundry config with the pinned compiler
@@ -37,6 +37,37 @@ CI also runs slither `0.11.6` (see [docs/static-analysis.md](docs/static-analysi
 |---|---|---|
 | `solc_version` | `0.8.39` | Latest stable release (2026-11-19). Fusaka support landed in 0.8.31. |
 | `evm_version` | `osaka` | The CointMU PoS devnet (chain 19129) runs Fulu/Osaka (Fusaka) from genesis. |
+
+## Upgrades
+
+Every pool is a `BeaconProxy` pointing at one `UpgradeableBeacon`. The beacon's owner is the
+governance `TimelockController`. The implementation (`StakingPool`) is deployed once and links
+three external libraries: `ValidatorLogic`, `ExitLogic` and `ReportChecks`.
+
+- **Where state lives.** All pool state sits in one ERC-7201 namespace,
+  `cointmu.storage.StakingPool` (`StakingPoolStorage.Layout`). The libraries have no storage
+  and no immutables. Each call reaches them by `DELEGATECALL`, with the pool's `Layout` passed by
+  reference, so they read and write the pool's storage and balance only. A direct call to a
+  state-changing library function reverts (Solidity's library call protection;
+  `test/pool/LibraryCallProtection.t.sol`).
+- **Where library addresses live.** The compiler writes them into the implementation's bytecode
+  at link time. They are not in storage, so a pool cannot point at a different library by
+  itself.
+- **Upgrade steps.**
+  1. Deploy the libraries that changed. Unchanged libraries can be reused at their current
+     address.
+  2. Deploy the new implementation, linked to those addresses (`forge create --libraries
+     src/pool/ValidatorLogic.sol:ValidatorLogic:<address> ...`). Its constructor disables
+     initializers.
+  3. The timelock calls `UpgradeableBeacon.upgradeTo(newImplementation)`. Every pool switches at
+     once; pool addresses, and so withdrawal credentials, do not change.
+- **Layout rules.** Only append fields to the end of `Layout`. Never reorder, remove or retype a
+  field: another field's offset would move. `test/pool/Upgrade.t.sol` pins the field offsets
+  before and after an upgrade, and checks that every view reads the same afterwards. New library
+  code must use the same `Layout`. Because a library is called by the implementation it is
+  linked into, an old implementation never runs a new library.
+- **Size.** CI fails if any deployable contract in `src/`, the libraries included, reaches the
+  EIP-170 limit of 24 576 bytes.
 
 ## Security
 

@@ -51,7 +51,7 @@ library DepositData {
     }
 
     function _toLittleEndian64(uint64 value) private pure returns (bytes8) {
-        uint64 reversed;
+        uint64 reversed = 0;
         for (uint256 i; i < 8; ++i) {
             reversed = (reversed << 8) | (value & 0xff);
             value >>= 8;

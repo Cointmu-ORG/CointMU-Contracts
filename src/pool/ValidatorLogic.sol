@@ -92,6 +92,7 @@ library ValidatorLogic {
 
         for (uint256 i; i < r.droppedExitValidatorIds.length; ++i) {
             uint256 id = r.droppedExitValidatorIds[i];
+            // slither-disable-next-line timestamp (triaged in docs/static-analysis.md)
             if (block.timestamp < l.validators[id].updatedAt + l.params.exitRequestTimeout) {
                 revert IStakingPool.ReportOutOfBounds(
                     PoolConstants.CHECK_VALIDATOR_STATUS, id, uint256(IStakingPool.ValidatorStatus.ExitRequested)
@@ -168,6 +169,7 @@ library ValidatorLogic {
         bytes32 credentials = DepositData.credentials(address(this));
         bytes32 root = DepositData.dataRoot(pubkey, credentials, signature, amountGwei);
         emit IStakingPool.ValidatorDeposited(id, pubkey, amountGwei, isPredeposit);
+        // slither-disable-next-line calls-loop (triaged in docs/static-analysis.md)
         IDepositContract(PoolConstants.DEPOSIT_CONTRACT).deposit{value: value}(
             pubkey, abi.encodePacked(credentials), signature, root
         );
@@ -199,8 +201,8 @@ library ValidatorLogic {
         private
         view
     {
-        uint256 i;
-        uint256 j;
+        uint256 i = 0;
+        uint256 j = 0;
         while (i < a.length && j < b.length) {
             if (a[i] == b[j]) {
                 revert IStakingPool.ReportOutOfBounds(

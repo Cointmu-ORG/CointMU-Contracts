@@ -56,7 +56,7 @@ abstract contract PoolWithdrawals is PoolShares {
         l.reservedAssets -= assets;
         l.accountedBalance -= assets;
         emit WithdrawalClaimed(requestId, msg.sender, assets);
-        _sendValue(msg.sender, assets);
+        _sendToCaller(assets);
     }
 
     /// @inheritdoc IStakingPool
@@ -118,9 +118,11 @@ abstract contract PoolWithdrawals is PoolShares {
         }
     }
 
-    /// @dev Sends CMU; a failed call reverts the whole transaction.
-    function _sendValue(address recipient, uint256 amount) internal {
-        (bool success,) = recipient.call{value: amount}("");
-        if (!success) revert TransferFailed(recipient, amount);
+    /// @dev Sends CMU to the caller (a claimant or a fee payer's refund); a failed call reverts
+    ///      the whole transaction.
+    function _sendToCaller(uint256 amount) internal {
+        // slither-disable-next-line arbitrary-send-eth (triaged in docs/static-analysis.md)
+        (bool success,) = msg.sender.call{value: amount}("");
+        if (!success) revert TransferFailed(msg.sender, amount);
     }
 }

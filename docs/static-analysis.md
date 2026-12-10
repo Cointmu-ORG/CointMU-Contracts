@@ -1,12 +1,41 @@
 # Static analysis
 
 CI runs slither `0.11.6` (pinned with hashes in `.github/slither-requirements.txt`) over `src/`
-with `slither.config.json` and `--fail-low`. Libraries, tests and scripts are filtered out.
+with `slither.config.json` and `--fail-low`. Dependencies (`lib/`), tests and scripts are filtered
+out. The pool's own linked libraries (`ValidatorLogic`, `ExitLogic`, `ReportChecks`) are in
+`src/` and follow the same rules as every other contract.
 
-Every finding is either fixed or listed here. A listed finding is suppressed in the code with
-`// slither-disable-next-line <detector>` plus the reason in the same comment. No detector is
-turned off globally.
+Every finding is either fixed or listed here. A listed finding of Low severity or higher is
+suppressed on its line with `// slither-disable-next-line <detector> (triaged in
+docs/static-analysis.md)`, and the reason is in this table. No detector is turned off globally.
+
+## Fixed (staking pool, PR 1)
+
+| Detector | Location | Fix |
+|---|---|---|
+| `reentrancy-no-eth` | `PoolReports._applyReport`, `_chargeCommission` | The splitter hook `onCommissionMinted` is now the last step of a report, after the high-water mark, validator updates, finalization and the `ReportApplied` event (checks-effects-interactions). Regression test: `test_commission_splitterHookRunsAfterAllState`. |
+| `reentrancy-events` | `ExitLogic.requestPartialWithdrawal` | The event is emitted before the EIP-7002 call. |
+| `uninitialized-local` | `ValidatorLogic._checkDisjoint`, `DepositData._toLittleEndian64`, `PoolGovernance.setRole`, `PoolGovernance._validateParameter` | Explicit zero initial values. |
+| `arbitrary-send-eth` (partly) | `PoolWithdrawals._sendValue` | Replaced by `_sendToCaller(amount)`: the only destination is `msg.sender`. Slither still reports it; see below. |
+
+## Suppressed (Low or higher)
 
 | Detector | Location | Why it stays |
 |---|---|---|
-| | | No suppressed findings yet. |
+| `arbitrary-send-eth` | `PoolWithdrawals._sendToCaller` | Sends only to `msg.sender`: a claimant (`claim` checks the ticket owner) or a fee payer getting their own excess `msg.value` back. Runs under the reentrancy lock, after all state changes. A failed send reverts the whole call (`TransferFailed`), so no CMU leaks into rewards. |
+| `calls-loop` | `ExitLogic._request` | Calls only the EIP-7002 system contract (fixed address, not user-controlled) once per validator id in a caller-sized batch. A failure reverts the batch with `ExitRequestFailed(id)`; nothing can block other users. |
+| `calls-loop` | `ValidatorLogic._beaconDeposit` | Calls only the beacon deposit contract (fixed address) once per validator in an operator-sized batch. A failure reverts the batch. |
+| `reentrancy-events` | `ExitLogic.requestExits` | Inside the loop, each event is emitted before its own EIP-7002 call; slither flags it against the previous iteration's call. The target is the fixed system contract, and every entry point runs under the pool's reentrancy lock. |
+| `timestamp` | `ExitLogic.selectForcedExits` (`MIN_EXIT_AGE`), `PoolExits._forcedExitCount` (`forcedExitDelay`), `PoolGovernance.applyCommission` (commission timelock), `ValidatorLogic.checkUpdates` (`EXIT_REQUEST_TIMEOUT`) | Delays of hours to days (devnet 1 h, D13). A proposer can move `block.timestamp` by a few seconds at most, which changes nothing that matters at that scale. |
+
+## Informational (do not fail CI)
+
+| Detector | Location | Why it stays |
+|---|---|---|
+| `assembly` | `StakingPoolStorage._layout` | Standard ERC-7201 storage pointer (`memory-safe`). |
+| `assembly` | `DepositData._words` | Reads the three 32-byte words of a 96-byte signature already in memory (`memory-safe`). |
+| `assembly` | `ExitLogic.selectForcedExits` | Shrinks the result array to the number of ids found (`memory-safe`). |
+| `low-level-calls` | `ExitLogic._request` | EIP-7002 is called with raw calldata `pubkey ++ uint64 amount` (spec 7); it has no Solidity ABI. The result is checked. |
+| `low-level-calls` | `PoolExits._exitFee` | The EIP-7002 fee read is a `staticcall` with empty calldata; the result must be one 32-byte word. |
+| `low-level-calls` | `PoolWithdrawals._sendToCaller` | Plain CMU transfer with all gas, result checked (see `arbitrary-send-eth`). |
+| `naming-convention` | `StakingPoolStorage.GENESIS_TIME`, `SECONDS_PER_SLOT` | Immutables are named like constants (UPPER_CASE) throughout this codebase. |

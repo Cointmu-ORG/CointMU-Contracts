@@ -330,6 +330,10 @@ interface IStakingPool {
     error ForcedExitNotAllowed(uint64 eligibleAt);
     /// @notice A pagination limit above the maximum page size.
     error PageLimitTooLarge(uint256 limit, uint256 max);
+    /// @notice `setParameter` or `setRole` got a name it does not know.
+    error UnknownParameter(bytes32 parameter);
+    /// @notice `setParameter` got a value out of range for that parameter.
+    error InvalidParameter(bytes32 parameter, uint256 value);
 
     // ---------------------------------------------------------------------------------------
     // Users
