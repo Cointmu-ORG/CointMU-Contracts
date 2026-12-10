@@ -26,6 +26,20 @@ library PoolConstants {
     uint256 internal constant PUBKEY_LENGTH = 48;
     uint256 internal constant SIGNATURE_LENGTH = 96;
 
+    // Partial withdrawal cooldown (spec 7.1 rule 8). Electra ignores a full-exit request while the
+    // validator has a pending partial withdrawal. A partial becomes withdrawable at its exit epoch
+    // (at least current + 1 + MAX_SEED_LOOKAHEAD) plus MIN_VALIDATOR_WITHDRAWABILITY_DELAY.
+    uint64 internal constant SLOTS_PER_EPOCH = 32;
+    uint64 internal constant MIN_VALIDATOR_WITHDRAWABILITY_DELAY_EPOCHS = 256;
+    uint64 internal constant EXIT_EPOCH_LOOKAHEAD_EPOCHS = 5;
+    /// Margin for exit churn and the partial-withdrawal sweep; a longer delay falls back to the
+    /// dropped-exit path (EXIT_REQUEST_TIMEOUT).
+    uint64 internal constant PARTIAL_COOLDOWN_MARGIN_EPOCHS = 27;
+    /// Slots after a partial request during which the forced path skips the validator (9 216).
+    uint64 internal constant PARTIAL_EXIT_COOLDOWN_SLOTS =
+        (MIN_VALIDATOR_WITHDRAWABILITY_DELAY_EPOCHS + EXIT_EPOCH_LOOKAHEAD_EPOCHS + PARTIAL_COOLDOWN_MARGIN_EPOCHS)
+            * SLOTS_PER_EPOCH;
+
     /// @notice Commission cap of every pool (D2).
     uint16 internal constant MAX_COMMISSION_BPS = 2000;
 
@@ -51,6 +65,12 @@ library PoolConstants {
     /// Largest duration (seconds) or slot count a parameter may hold, about 136 years. These
     /// values are added to uint64 timestamps and slots; the cap keeps those sums from overflowing.
     uint256 internal constant MAX_DURATION = type(uint32).max;
+
+    /// Highest VETTED_KEY_LIMIT. The forced-exit scan reads two slots per key (about 5 400 gas;
+    /// 8.03M at 1 500 keys in the worst case). With Osaka the binding limit is the EIP-7825
+    /// transaction gas cap, 2^24 = 16 777 216, below the block gas limit (devnet 60M, mainnet
+    /// genesis 30M). 1 500 keys keep the worst case under half that cap.
+    uint256 internal constant MAX_VETTED_KEY_LIMIT = 1500;
 
     // Reasons of ReportHeld.
     bytes32 internal constant REASON_MAX_RISE = keccak256("MAX_RISE");

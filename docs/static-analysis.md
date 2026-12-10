@@ -26,7 +26,7 @@ docs/static-analysis.md)`, and the reason is in this table. No detector is turne
 | `calls-loop` | `ExitLogic._request` | Calls only the EIP-7002 system contract (fixed address, not user-controlled) once per validator id in a caller-sized batch. A failure reverts the batch with `ExitRequestFailed(id)`; nothing can block other users. |
 | `calls-loop` | `ValidatorLogic._beaconDeposit` | Calls only the beacon deposit contract (fixed address) once per validator in an operator-sized batch. A failure reverts the batch. |
 | `reentrancy-events` | `ExitLogic.requestExits` | Inside the loop, each event is emitted before its own EIP-7002 call; slither flags it against the previous iteration's call. The target is the fixed system contract, and every entry point runs under the pool's reentrancy lock. |
-| `timestamp` | `ExitLogic.selectForcedExits` (`MIN_EXIT_AGE`), `PoolExits._forcedExitCount` (`forcedExitDelay`), `PoolGovernance.applyCommission` (commission timelock), `ValidatorLogic.checkUpdates` (`EXIT_REQUEST_TIMEOUT`) | Delays of hours to days (devnet 1 h, D13). A proposer can move `block.timestamp` by a few seconds at most, which changes nothing that matters at that scale. |
+| `timestamp` | `ExitLogic.selectForcedExits` (`MIN_EXIT_AGE`, partial cooldown of 9 216 slots), `PoolExits._forcedExitCount` (`forcedExitDelay`), `PoolGovernance.applyCommission` (commission timelock), `ValidatorLogic.checkUpdates` (`EXIT_REQUEST_TIMEOUT`) | Delays of hours to days (devnet 1 h, D13). A proposer can move `block.timestamp` by a few seconds at most, which changes nothing that matters at that scale. |
 
 ## Informational (do not fail CI)
 

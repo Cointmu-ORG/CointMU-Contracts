@@ -43,6 +43,7 @@ abstract contract PoolExits is PoolValidators {
         uint256 shortfall = _queueShortfall();
         if (shortfall > 0) revert WithdrawalQueueUncovered(shortfall);
         uint256 fee = _feeWithin(maxFee, 1);
+        _layout().exitClocks[validatorId].lastPartialSlot = _currentSlot();
         ExitLogic.requestPartialWithdrawal(_layout(), validatorId, amountGwei, fee);
         _refundExcess(fee);
     }
@@ -50,8 +51,10 @@ abstract contract PoolExits is PoolValidators {
     /// @inheritdoc IStakingPool
     function triggerForcedExits(uint256 maxValidators, uint256 maxFeePerRequest) external payable nonReentrant {
         uint256 count = Math.min(maxValidators, _forcedExitCount());
-        uint256[] memory ids = count == 0 ? new uint256[](0) : ExitLogic.selectForcedExits(_layout(), count);
-        if (ids.length == 0) revert ForcedExitNotAllowed(_forcedExitEligibleAt());
+        if (count == 0) revert ForcedExitNotAllowed(_forcedExitEligibleAt());
+        (uint256[] memory ids, uint64 nextEligibleAt) =
+            ExitLogic.selectForcedExits(_layout(), count, GENESIS_TIME, SECONDS_PER_SLOT);
+        if (ids.length == 0) revert ForcedExitNotAllowed(nextEligibleAt);
         uint256 fee = _feeWithin(maxFeePerRequest, ids.length);
         ExitLogic.requestExits(_layout(), ids, fee, true);
         _refundExcess(fee * ids.length);

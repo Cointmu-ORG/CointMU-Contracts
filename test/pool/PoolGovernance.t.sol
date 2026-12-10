@@ -160,6 +160,9 @@ contract PoolGovernanceTest is PoolFixture {
         _expectInvalid("FORCED_EXIT_DELAY", 0);
         _expectInvalid("MIN_DEPOSIT", 0);
         _expectInvalid("VETTED_KEY_LIMIT", uint256(type(uint32).max) + 1);
+        _expectInvalid("VETTED_KEY_LIMIT", 1501);
+        vm.prank(owner);
+        pool.setParameter(keccak256("VETTED_KEY_LIMIT"), 1500);
         _expectInvalid("MIN_EXIT_AGE", uint256(type(uint64).max) + 1);
 
         vm.prank(owner);

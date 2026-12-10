@@ -3,7 +3,7 @@ pragma solidity 0.8.39;
 
 import {IStakingPool} from "../interfaces/IStakingPool.sol";
 import {PoolConstants} from "./PoolConstants.sol";
-import {StakingPoolStorage} from "./StakingPoolStorage.sol";
+import {ExitClock, StakingPoolStorage} from "./StakingPoolStorage.sol";
 import {ValidatorState} from "./ValidatorState.sol";
 
 /// @title ExitLogic
@@ -43,27 +43,54 @@ library ExitLogic {
         _request(l, id, amountGwei, fee);
     }
 
-    /// @notice Up to `count` Staked validators staked at least `minExitAge` ago, lowest ids first.
-    /// @dev Linear scan (plan A11); the vetted key limit bounds it.
-    function selectForcedExits(StakingPoolStorage.Layout storage l, uint256 count)
-        external
-        view
-        returns (uint256[] memory ids)
-    {
+    /// @notice Up to `count` Staked validators the beacon chain would exit now, lowest ids first:
+    ///         staked at least `minExitAge` ago and without a partial withdrawal requested in the
+    ///         last PARTIAL_EXIT_COOLDOWN_SLOTS (spec 7.1 rules 5 and 8).
+    /// @return ids The selected validators.
+    /// @return nextEligibleAt When none is found: the earliest time a skipped Staked validator
+    ///         becomes selectable (Unix seconds); 0 if there is no Staked validator.
+    /// @dev Linear scan (plan A11); the vetted key limit bounds it (MAX_VETTED_KEY_LIMIT).
+    function selectForcedExits(
+        StakingPoolStorage.Layout storage l,
+        uint256 count,
+        uint64 genesisTime,
+        uint64 secondsPerSlot
+    ) external view returns (uint256[] memory ids, uint64 nextEligibleAt) {
         ids = new uint256[](count);
-        uint256 found;
+        uint256 found = 0;
+        uint256 earliest = type(uint256).max;
         uint256 total = l.validators.length;
-        uint256 minExitAge = l.params.minExitAge;
         for (uint256 id; id < total && found < count; ++id) {
             if (l.validators[id].status != IStakingPool.ValidatorStatus.Staked) continue;
+            uint256 readyAt = _forcedExitReadyAt(l, id, genesisTime, secondsPerSlot);
             // slither-disable-next-line timestamp (triaged in docs/static-analysis.md)
-            if (l.stakedAt[id] + minExitAge > block.timestamp) continue;
+            if (readyAt > block.timestamp) {
+                if (readyAt < earliest) earliest = readyAt;
+                continue;
+            }
             ids[found] = id;
             ++found;
         }
         assembly ("memory-safe") {
             mstore(ids, found)
         }
+        if (found == 0 && earliest != type(uint256).max) nextEligibleAt = uint64(earliest);
+    }
+
+    /// @dev The later of: stake time + `minExitAge`, and the end of the partial cooldown.
+    function _forcedExitReadyAt(
+        StakingPoolStorage.Layout storage l,
+        uint256 id,
+        uint64 genesisTime,
+        uint64 secondsPerSlot
+    ) private view returns (uint256 readyAt) {
+        ExitClock memory clock = l.exitClocks[id];
+        readyAt = uint256(clock.stakedAt) + l.params.minExitAge;
+        uint256 lastPartialSlot = clock.lastPartialSlot;
+        if (lastPartialSlot == 0) return readyAt;
+        uint256 cooledAt =
+            genesisTime + (lastPartialSlot + PoolConstants.PARTIAL_EXIT_COOLDOWN_SLOTS) * uint256(secondsPerSlot);
+        if (cooledAt > readyAt) readyAt = cooledAt;
     }
 
     /// @dev Calls EIP-7002 with `pubkey ++ uint64 amount (big-endian)` and exactly `fee`.

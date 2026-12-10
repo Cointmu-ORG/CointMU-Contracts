@@ -14,6 +14,10 @@ contract PoolExitsTest is PoolFixture {
     uint256 internal constant STAKE = 32 ether;
     /// @dev A11: the 1 000-key forced exit must stay far below a 30M block; pinned with headroom.
     uint256 internal constant FORCED_GAS_CAP_AT_1000_KEYS = 6_000_000;
+    /// @dev EIP-7825 per-transaction gas cap (Osaka).
+    uint256 internal constant TX_GAS_CAP = 1 << 24;
+    /// @dev Mirrors PoolConstants.PARTIAL_EXIT_COOLDOWN_SLOTS: (256 + 5 + 27) epochs of 32 slots.
+    uint64 internal constant PARTIAL_COOLDOWN_SLOTS = (256 + 5 + 27) * 32;
 
     WithdrawalRequestsMock internal requests;
 
@@ -310,11 +314,68 @@ contract PoolExitsTest is PoolFixture {
         assertEq(uint8(_status(0)), uint8(IStakingPool.ValidatorStatus.ExitRequested));
         assertEq(uint8(_status(young[0])), uint8(IStakingPool.ValidatorStatus.Staked));
 
-        // Only young validators left: nothing to exit.
+        // Only young validators left: the revert names the time the first one is old enough.
         pool.exposed_setValidatorStatus(0, IStakingPool.ValidatorStatus.Exited);
+        uint64 youngReadyAt = eligibleAt + pool.exposed_minExitAge();
         vm.prank(bob);
-        vm.expectRevert(abi.encodeWithSelector(IStakingPool.ForcedExitNotAllowed.selector, eligibleAt));
+        vm.expectRevert(abi.encodeWithSelector(IStakingPool.ForcedExitNotAllowed.selector, youngReadyAt));
         pool.triggerForcedExits{value: FEE}(5, FEE);
+    }
+
+    /// @dev Sets the devnet forced-exit delay (1 h), shorter than the partial cooldown.
+    function _shortForcedExitDelay() internal {
+        PoolDefaults memory d = _defaults();
+        d.forcedExitDelay = 1 hours;
+        pool.exposed_setParams(d);
+    }
+
+    /// @dev Old enough for the forced path (MIN_EXIT_AGE).
+    function _agedStaked(uint256 count) internal returns (uint256[] memory ids) {
+        ids = _staked(count);
+        vm.warp(block.timestamp + pool.exposed_minExitAge());
+    }
+
+    function _partial(uint256 id) internal {
+        vm.prank(operator);
+        pool.requestPartialWithdrawal{value: FEE}(id, 1, FEE);
+    }
+
+    /// @dev Review (a): a partial requested while the queue was covered makes the beacon chain
+    ///      ignore an exit for that validator, so the forced path picks another one.
+    function test_forced_skipsValidatorWithRecentPartial() public {
+        _shortForcedExitDelay();
+        uint256[] memory ids = _agedStaked(2);
+        _partial(ids[0]);
+        _queue(10 ether);
+        vm.warp(block.timestamp + 1 hours);
+
+        vm.prank(bob);
+        pool.triggerForcedExits{value: FEE}(1, FEE);
+        assertEq(uint8(_status(ids[0])), uint8(IStakingPool.ValidatorStatus.Staked));
+        assertEq(uint8(_status(ids[1])), uint8(IStakingPool.ValidatorStatus.ExitRequested));
+    }
+
+    /// @dev Review (b): every candidate cooling down reverts with the earliest time one is free.
+    function test_forced_allCoolingRevertsWithEarliestEligibleAt() public {
+        _shortForcedExitDelay();
+        uint256[] memory ids = _agedStaked(2);
+        uint64 firstSlot = _currentSlot();
+        _partial(ids[0]);
+        vm.warp(block.timestamp + 10 minutes);
+        _partial(ids[1]);
+        _queue(10 ether);
+        vm.warp(block.timestamp + 1 hours);
+
+        uint64 freeAt = GENESIS_TIME + (firstSlot + PARTIAL_COOLDOWN_SLOTS) * SECONDS_PER_SLOT;
+        vm.prank(bob);
+        vm.expectRevert(abi.encodeWithSelector(IStakingPool.ForcedExitNotAllowed.selector, freeAt));
+        pool.triggerForcedExits{value: FEE}(1, FEE);
+
+        vm.warp(freeAt);
+        vm.prank(bob);
+        pool.triggerForcedExits{value: FEE}(1, FEE);
+        assertEq(uint8(_status(ids[0])), uint8(IStakingPool.ValidatorStatus.ExitRequested));
+        assertEq(uint8(_status(ids[1])), uint8(IStakingPool.ValidatorStatus.Staked));
     }
 
     function test_forced_droppedExitCanBePickedAgain() public {
@@ -363,28 +424,41 @@ contract PoolExitsTest is PoolFixture {
         pool.triggerForcedExits{value: 1 ether}(2, FEE - 1);
     }
 
-    /// @dev A11: worst case for the linear scan. 999 young Staked validators before the only
-    ///      eligible one, so every id is read twice (status and stake time).
-    function test_forced_gasAtThousandKeys() public {
-        pool.exposed_setParams(_defaultsWith(1001));
+    /// @dev A11: worst case for the linear scan. `keys - 1` young Staked validators before the
+    ///      only eligible one, so every id is read twice (status and exit clock).
+    function _forcedGasWorstCase(uint32 keys) internal returns (uint256 used) {
+        pool.exposed_setParams(_defaultsWith(keys + 1));
         _staked(1);
         _queue(10 ether);
         vm.warp(block.timestamp + 3 days);
         pool.exposed_setValidatorStatus(0, IStakingPool.ValidatorStatus.Exited);
-        for (uint256 i; i < 9; ++i) {
-            _staked(111);
+        for (uint256 left = keys - 1; left > 0;) {
+            uint256 batch = left < 100 ? left : 100;
+            _staked(batch);
+            left -= batch;
         }
-        _staked(1); // id 1000: the eligible one, aged below
-        pool.exposed_setStakedAt(1000, 0);
-        assertEq(pool.validatorCount(), 1001);
+        _staked(1); // id `keys`: the eligible one, aged below
+        pool.exposed_setStakedAt(keys, 0);
+        assertEq(pool.validatorCount(), keys + 1);
 
         vm.prank(bob);
         uint256 gasBefore = gasleft();
         pool.triggerForcedExits{value: FEE}(1, FEE);
-        uint256 used = gasBefore - gasleft();
-        console.log("triggerForcedExits gas, 1000 keys scanned:", used);
+        used = gasBefore - gasleft();
+        assertEq(uint8(_status(keys)), uint8(IStakingPool.ValidatorStatus.ExitRequested));
+    }
 
-        assertEq(uint8(_status(1000)), uint8(IStakingPool.ValidatorStatus.ExitRequested));
+    function test_forced_gasAtThousandKeys() public {
+        uint256 used = _forcedGasWorstCase(1000);
+        console.log("triggerForcedExits gas, 1000 keys scanned:", used);
         assertLt(used, FORCED_GAS_CAP_AT_1000_KEYS);
+    }
+
+    /// @dev MAX_VETTED_KEY_LIMIT (1 500) keeps the worst case under half the EIP-7825
+    ///      transaction gas cap (2^24), the binding limit on a chain with Osaka active.
+    function test_forced_gasAtVettedKeyCeiling() public {
+        uint256 used = _forcedGasWorstCase(1500);
+        console.log("triggerForcedExits gas, 1500 keys scanned:", used);
+        assertLt(used, TX_GAS_CAP / 2);
     }
 }

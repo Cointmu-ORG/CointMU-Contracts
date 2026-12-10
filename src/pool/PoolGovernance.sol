@@ -110,7 +110,7 @@ abstract contract PoolGovernance is PoolExits {
     }
 
     /// @dev Checks a parameter value: bps at most 10 000, durations and slot counts at most
-    ///      MAX_DURATION, the key limit fits uint32, and the minimum deposit, report gap and
+    ///      MAX_DURATION, the key limit at most MAX_VETTED_KEY_LIMIT, and the minimum deposit, report gap and
     ///      forced-exit delay are not zero.
     function _validateParameter(bytes32 parameter, uint256 value) internal pure {
         uint256 max = 0;
@@ -121,7 +121,7 @@ abstract contract PoolGovernance is PoolExits {
         ) {
             max = PoolConstants.BPS;
         } else if (parameter == PoolConstants.PARAM_VETTED_KEY_LIMIT) {
-            max = type(uint32).max;
+            max = PoolConstants.MAX_VETTED_KEY_LIMIT;
         } else if (parameter == PoolConstants.PARAM_MIN_DEPOSIT) {
             (max, isZeroAllowed) = (type(uint256).max, false);
         } else if (
@@ -143,6 +143,7 @@ abstract contract PoolGovernance is PoolExits {
     function _validateDefaults(PoolDefaults calldata d) internal pure {
         _validateParameter(PoolConstants.PARAM_FORCED_EXIT_DELAY, d.forcedExitDelay);
         _validateParameter(PoolConstants.PARAM_BUFFER_TARGET_BPS, d.bufferTargetBps);
+        _validateParameter(PoolConstants.PARAM_VETTED_KEY_LIMIT, d.vettedKeyLimit);
         _validateParameter(PoolConstants.PARAM_MAX_REWARD_APR_BPS, d.maxRewardAprBps);
         _validateParameter(PoolConstants.PARAM_MAX_LOSS_BPS, d.maxLossBps);
         _validateParameter(PoolConstants.PARAM_MAX_REPORT_GAP, d.maxReportGap);

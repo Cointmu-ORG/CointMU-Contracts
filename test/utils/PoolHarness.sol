@@ -142,11 +142,15 @@ contract PoolHarness is StakingPool {
     }
 
     function exposed_setStakedAt(uint256 validatorId, uint64 time) external {
-        _layout().stakedAt[validatorId] = time;
+        _layout().exitClocks[validatorId].stakedAt = time;
+    }
+
+    function exposed_minExitAge() external view returns (uint64) {
+        return _layout().params.minExitAge;
     }
 
     function exposed_stakedAt(uint256 validatorId) external view returns (uint64) {
-        return _layout().stakedAt[validatorId];
+        return _layout().exitClocks[validatorId].stakedAt;
     }
 
     // ---------------------------------------------------------------------------------------

@@ -138,6 +138,10 @@ interface IStakingPool {
         /// fee-recipient rewards and donations. Must be <= the unaccounted balance now.
         uint256 elReceivedWei;
         /// Predeposited validators whose beacon withdrawal credentials equal this pool's.
+        /// Each of the four id lists must be strictly increasing (sorted, no duplicates);
+        /// confirmed and invalid share no id, nor do exited and dropped. A report that breaks
+        /// this, or names an id whose status forbids the change, reverts as a whole
+        /// (ReportOutOfBounds or UnknownValidator) and is never held (spec 5.3).
         uint256[] confirmedValidatorIds;
         /// Predeposited validators with foreign credentials or an invalid deposit.
         uint256[] invalidValidatorIds;
@@ -326,7 +330,10 @@ interface IStakingPool {
     error InsufficientFeeValue(uint256 required, uint256 sent);
     /// @notice The call to the EIP-7002 withdrawal request contract failed.
     error ExitRequestFailed(uint256 validatorId);
-    /// @notice Forced exits are not allowed yet: the queue is short or still young enough.
+    /// @notice Forced exits are not allowed now. If the queue is covered or still too young,
+    ///         `eligibleAt` is `forcedExitEligibleAt()`. If every Staked validator is too young
+    ///         or in the partial cooldown, it is the earliest time one becomes selectable (Unix
+    ///         seconds), or 0 if there is no Staked validator.
     error ForcedExitNotAllowed(uint64 eligibleAt);
     /// @notice A partial withdrawal while pending withdrawals exceed the buffer plus exits in
     ///         flight (32 CMU each). The beacon chain ignores a full exit while a partial is

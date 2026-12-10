@@ -25,6 +25,14 @@ struct PoolDefaults {
     uint64 exitRequestTimeout;
 }
 
+/// @notice Per-validator times the forced path reads, in one storage slot.
+struct ExitClock {
+    /// Time of `stake()`, kept when a dropped exit returns the validator to Staked (plan A5).
+    uint64 stakedAt;
+    /// Slot of the last partial withdrawal request; 0 = never (spec 7.1 rule 8).
+    uint64 lastPartialSlot;
+}
+
 /// @title StakingPoolStorage
 /// @notice All pool state in one ERC-7201 namespace, so beacon upgrades can append safely.
 abstract contract StakingPoolStorage is IStakingPool {
@@ -66,7 +74,6 @@ abstract contract StakingPoolStorage is IStakingPool {
         uint64 pendingCommissionEta;
         // Parameters and pauses.
         uint256 minDeposit;
-        PoolDefaults params;
         bool depositsPaused;
         bool reportsPaused;
         // Held report (spec 5.5).
@@ -86,11 +93,13 @@ abstract contract StakingPoolStorage is IStakingPool {
         Validator[] validators;
         mapping(uint256 validatorId => bytes) signatures;
         mapping(bytes32 pubkeyHash => bool) isPubkeyUsed;
-        /// Time of `stake()`, kept when a dropped exit returns the validator to Staked (plan A5).
-        mapping(uint256 validatorId => uint64) stakedAt;
+        /// Stake time and last partial request slot, packed in one slot for the forced-exit scan.
+        mapping(uint256 validatorId => ExitClock) exitClocks;
         uint32 stakedValidators;
         uint32 pendingValidators;
         uint32 exitingValidators;
+        // Last on purpose: PoolDefaults may grow at its end only while no field follows it.
+        PoolDefaults params;
     }
 
     constructor(uint64 genesisTime, uint64 secondsPerSlot) {

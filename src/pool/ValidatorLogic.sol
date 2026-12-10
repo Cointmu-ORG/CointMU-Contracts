@@ -58,7 +58,7 @@ library ValidatorLogic {
             uint256 id = validatorIds[i];
             l.requireStatus(id, IStakingPool.ValidatorStatus.Confirmed);
             l.setStatus(id, IStakingPool.ValidatorStatus.Staked);
-            l.stakedAt[id] = uint64(block.timestamp);
+            l.exitClocks[id].stakedAt = uint64(block.timestamp);
             _beaconDeposit(l, id, topUpGwei, false);
         }
     }
