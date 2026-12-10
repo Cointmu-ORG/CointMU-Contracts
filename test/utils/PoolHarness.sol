@@ -2,14 +2,14 @@
 pragma solidity 0.8.39;
 
 import {IStakingPoolRegistry} from "../../src/interfaces/IStakingPoolRegistry.sol";
-import {PoolValidators} from "../../src/pool/PoolValidators.sol";
+import {PoolExits} from "../../src/pool/PoolExits.sol";
 import {ValidatorState} from "../../src/pool/ValidatorState.sol";
 import {PoolDefaults, StakingPoolStorage} from "../../src/pool/StakingPoolStorage.sol";
 
 /// @dev Test-only concrete pool over the modules built so far. `exposed_*` functions set state
 ///      that later modules own. Functions of modules not built yet revert with NotBuiltYet; each
 ///      task deletes the stubs it implements, and Task 7 replaces this harness with StakingPool.
-contract PoolHarness is PoolValidators {
+contract PoolHarness is PoolExits {
     error NotBuiltYet();
 
     constructor(uint64 genesisTime, uint64 secondsPerSlot) StakingPoolStorage(genesisTime, secondsPerSlot) {}
@@ -140,6 +140,10 @@ contract PoolHarness is PoolValidators {
         ValidatorState.setStatus(_layout(), validatorId, status);
     }
 
+    function exposed_setStakedAt(uint256 validatorId, uint64 time) external {
+        _layout().stakedAt[validatorId] = time;
+    }
+
     function exposed_stakedAt(uint256 validatorId) external view returns (uint64) {
         return _layout().stakedAt[validatorId];
     }
@@ -148,23 +152,11 @@ contract PoolHarness is PoolValidators {
     // Stubs for modules not built yet
     // ---------------------------------------------------------------------------------------
 
-    function requestValidatorExits(uint256[] calldata, uint256) external payable {
-        revert NotBuiltYet();
-    }
-
-    function requestPartialWithdrawal(uint256, uint64, uint256) external payable {
-        revert NotBuiltYet();
-    }
-
     function proposeCommission(uint16) external pure {
         revert NotBuiltYet();
     }
 
     function applyCommission() external pure {
-        revert NotBuiltYet();
-    }
-
-    function triggerForcedExits(uint256, uint256) external payable {
         revert NotBuiltYet();
     }
 
@@ -205,22 +197,6 @@ contract PoolHarness is PoolValidators {
     }
 
     function positionOf(address) external pure returns (Position memory) {
-        revert NotBuiltYet();
-    }
-
-    function forcedExitEligibleAt() external pure returns (uint64) {
-        revert NotBuiltYet();
-    }
-
-    function forcedExitDelay() external pure returns (uint64) {
-        revert NotBuiltYet();
-    }
-
-    function forcedExitCount() external pure returns (uint256) {
-        revert NotBuiltYet();
-    }
-
-    function exitRequestFee() external pure returns (uint256) {
         revert NotBuiltYet();
     }
 

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.39;
 
+import {ExitLogic} from "../../src/pool/ExitLogic.sol";
 import {ValidatorLogic} from "../../src/pool/ValidatorLogic.sol";
 import {PoolFixture} from "../utils/PoolFixture.sol";
 
@@ -30,6 +31,13 @@ contract LibraryCallProtectionTest is PoolFixture {
         _directAndDelegated(
             address(ValidatorLogic),
             abi.encodeWithSelector(ValidatorLogic.stake.selector, slot, new uint256[](0), uint64(31e9))
+        );
+    }
+
+    function test_exitLogic_directCallReverts() public {
+        uint256 slot = uint256(pool.exposed_storageSlot());
+        _directAndDelegated(
+            address(ExitLogic), abi.encodeWithSelector(ExitLogic.requestExits.selector, slot, new uint256[](0), 1, true)
         );
     }
 }
