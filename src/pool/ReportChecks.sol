@@ -71,9 +71,12 @@ library ReportChecks {
             _checkContinuation(l, r, anchor);
             return (true, a); // the stored figures give rewards == 0 exactly
         }
+        // The stored CL figures date from the anchor once it applied (lastRefSlot >= anchor;
+        // continuations only move lastRefSlot), else from lastRefSlot (anchor held or none).
+        uint64 riseBase = anchor != 0 && l.lastRefSlot >= anchor ? anchor : l.lastRefSlot;
         l.lastValueRefSlot = r.refSlot;
 
-        if (a.rewards > 0) applies = _boundRise(l, r, a, secondsPerSlot);
+        if (a.rewards > 0) applies = _boundRise(l, r, a, uint256(r.refSlot - riseBase) * secondsPerSlot);
         else if (a.rewards < 0) applies = _boundLoss(l, r, a);
         else applies = true;
         bounded = a;
@@ -99,9 +102,8 @@ library ReportChecks {
         StakingPoolStorage.Layout storage l,
         IStakingPool.OracleReport calldata r,
         Assessment memory a,
-        uint256 secondsPerSlot
+        uint256 elapsed
     ) private returns (bool applies) {
-        uint256 elapsed = uint256(r.refSlot - l.lastRefSlot) * secondsPerSlot;
         uint256 limit = ReportMath.maxRise(a.pre, l.params.maxRewardAprBps, elapsed, l.params.maxReportGap);
         uint256 rise = uint256(a.rewards);
         if (rise <= limit) return true;

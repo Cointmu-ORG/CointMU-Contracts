@@ -309,9 +309,59 @@ contract ReportContinuationTest is PoolFixture {
         _submit(first);
         uint256 assets = pool.totalAssets();
         IStakingPool.OracleReport memory second = _withLoss(_at(first.refSlot + uint64(gap)), secondBps);
-        vm.prank(oracle);
-        vm.expectRevert();
-        pool.submitReport(second);
+        bytes memory reason = _heldHash() != bytes32(0)
+            ? abi.encodeWithSelector(IStakingPool.ReportIsHeld.selector, first.refSlot)
+            : _splitError(second.refSlot, first.refSlot);
+        _expectRefused(second, reason);
         assertEq(pool.totalAssets(), assets);
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Rise bound after continuations (review finding: Δt from the frame anchor)
+    // ---------------------------------------------------------------------------------------
+
+    /// @dev The rise bound over `elapsedSlots` at the default 15 % APR (PoolReports.t.sol).
+    function _frameRiseGwei(uint256 elapsedSlots) internal view returns (uint64) {
+        uint256 elapsed = elapsedSlots * SECONDS_PER_SLOT;
+        return uint64((pool.totalAssets() * 1500 * elapsed) / (10_000 * 365 days) / 1e9);
+    }
+
+    /// @dev A status-only continuation late in the frame must not shrink the rise allowance of
+    ///      the next value report: the CL figures it repeats are as old as the anchor.
+    function test_riseBound_lateContinuationKeepsTheFrameAllowance() public {
+        IStakingPool.OracleReport memory late = _at(opened + FRAME - 200);
+        late.confirmedValidatorIds = _ids(0, 1);
+        _submit(late);
+        IStakingPool.OracleReport memory value = _at(opened + FRAME);
+        value.clBalanceGwei += _frameRiseGwei(FRAME) / 2;
+        _submit(value);
+        assertEq(_heldHash(), bytes32(0), "an honest rise over one frame applies");
+        assertEq(pool.poolSummary().clBalanceGwei, value.clBalanceGwei);
+    }
+
+    function test_riseBound_lateContinuationStillBoundsTheFrame() public {
+        IStakingPool.OracleReport memory late = _at(opened + FRAME - 200);
+        late.confirmedValidatorIds = _ids(0, 1);
+        _submit(late);
+        IStakingPool.OracleReport memory value = _at(opened + FRAME);
+        value.clBalanceGwei += 2 * _frameRiseGwei(FRAME);
+        _submit(value);
+        assertEq(_heldHash(), keccak256(abi.encode(value)), "twice the frame allowance is held");
+    }
+
+    /// @dev After the guardian confirms a held rise, the allowance runs from the confirmed slot.
+    function test_riseBound_confirmedHoldThenLateContinuation() public {
+        IStakingPool.OracleReport memory topUp = _at(opened + FRAME);
+        topUp.clBalanceGwei += 5e9;
+        _submit(topUp);
+        vm.prank(guardian);
+        pool.confirmHeldReport(topUp);
+        IStakingPool.OracleReport memory late = _at(topUp.refSlot + FRAME - 200);
+        late.confirmedValidatorIds = _ids(0, 1);
+        _submit(late);
+        IStakingPool.OracleReport memory value = _at(topUp.refSlot + FRAME);
+        value.clBalanceGwei += _frameRiseGwei(FRAME) / 2;
+        _submit(value);
+        assertEq(_heldHash(), bytes32(0));
     }
 }

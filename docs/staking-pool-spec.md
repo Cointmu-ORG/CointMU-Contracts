@@ -271,7 +271,13 @@ status updates it carries wait until the guardian or the owner confirms or rejec
 a value report one frame later replaces or confirms it. So the value moves at most once per
 frame, whatever the oracle sends: a loss above the bound cannot be applied in pieces by rapid
 reports, and the rise bound, which scales with `refSlot` time, is never measured over a few
-slots. The frame is a constant of the `ReportChecks` library, not an owner parameter; changing
+slots. A value report's Δt for the rise bound runs from the slot its stored CL figures describe:
+the last value report's `refSlot` if that report applied, else `lastRefSlot` (the last value
+report is still held, or there is none yet). Continuations move `lastRefSlot` but not the CL
+figures, so a status-only continuation late in a frame does not shrink the next allowance. After a
+rejected hold followed by continuations, Δt runs from the rejected slot, at least one frame after
+the figures were taken: the bound is stricter than needed there, and an honest rise above it is
+held for the guardian. The frame is a constant of the `ReportChecks` library, not an owner parameter; changing
 it is an implementation upgrade.
 
 **At most 300 ids per report.** The four lists together may hold at most
