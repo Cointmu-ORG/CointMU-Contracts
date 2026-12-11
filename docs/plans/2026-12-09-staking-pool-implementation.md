@@ -611,11 +611,34 @@ Failure modes the spec implies that are easy to miss. Each one has a named test 
 - [ ] **Step 4:** tests pass, CI green. Commit `feat(script): add devnet-only deploy script`;
   open PR 4. **The script is not run.**
 
+**Changed in PR 4 (maintainers' adjustments, 2026-12-11):** the script calls
+`DeployStaking.deploy` (order timelock, implementation, beacon, registry with its splitter, no
+committee for the EOA oracle). Inputs `DEVNET_GENESIS_TIME`, `DEVNET_SECONDS_PER_SLOT`,
+`DEVNET_MULTISIG` (proposer, executor and guardian, D4/D17), `DEVNET_TREASURY`, `DEVNET_ORACLE`.
+Before deploying it reverts on another chain (`WrongChain`), genesis time 0
+(`ZeroGenesisTime`), in the future (`GenesisTimeInFuture`) or other than the devnet's pinned
+beacon genesis 1796392432 (`GenesisTimeMismatch`), slots other than 6 s
+(`WrongSecondsPerSlot`), a zero address (`DeployStaking.ZeroAddress`), and missing code at the
+deposit contract or the EIP-7002 contract (`MissingSystemContract`). `checkWiring` also compares
+the committee's `members()` and `quorum()` with the config (deferred from PR 3). Extra tests:
+pool constants vs the devnet beacon config (`SLOTS_PER_EPOCH` 32,
+`MIN_VALIDATOR_WITHDRAWABILITY_DELAY` 256, `FRAME_SLOTS` 7 200), the first pool through the
+timelock, and a fuzz test pinning WithdrawalQueue's share math to `PoolShares._toAssets`.
+Docs: `docs/deploy-devnet.md`. Phase N on the devnet is done; the maintainers' ACC is the only
+gate before a run.
+
+**Requirement for the future chain 1912 deploy script (maintainers, PR #7 amendment):**
+`DEVNET_MULTISIG` may be an EOA on the devnet only. Any non-devnet deploy script must require
+contract code at the multisig address (the 2-of-3 Safe, D4) and refuse an EOA, and must re-check
+`SLOTS_PER_EPOCH`, `MIN_VALIDATOR_WITHDRAWABILITY_DELAY` and `FRAME_SLOTS` against chain 1912's
+beacon config. The devnet script also gained `ChainClockOffSlotGrid` (the chain's block time
+must sit on the pinned genesis' 6 s slot grid) after the fresh review.
+
 ## Execution order and gates
 
 1. Maintainers ACC section A (done 2026-12-09, A4 changed). If the pool implementation is over
    24 KiB after Task 5, the library split is reported to the maintainers before it is done.
 2. PR 1 (Tasks 1–7) → review → merge.
 3. PR 2 (Tasks 8–9), PR 3 (Tasks 10–11), PR 4 (Task 12), each after the previous one merged.
-4. Running the deploy script: a separate task, after phase N on the devnet and a maintainer ACC.
+4. Running the deploy script: a separate task, after a maintainer ACC (phase N on the devnet is done).
 5. An external audit before any non-devnet deployment.
