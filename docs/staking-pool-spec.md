@@ -339,6 +339,18 @@ sequenceDiagram
 The beacon-roots contract (EIP-4788) is live on the devnet (verified, section 17). So C is
 available for credential checks without new infrastructure.
 
+**Committee (`IOracleCommittee`, model B).** Each member votes once per pool and `refSlot`
+under the current member set; the vote that reaches the quorum forwards the report to the pool
+in the same transaction. If the pool reverts (a malformed report, 5.3, or a stale one), that
+vote reverts and is not spent, so the members who have not voted can still forward a corrected
+report for the same `refSlot`. Votes already spent on a bad report stay spent: with 5 members
+and a quorum of 3, two votes on a malformed report leave exactly three members, and votes split
+across several bad reports can leave fewer than the quorum. That `refSlot` is then unreachable,
+by design: the members move to the next slot (any `refSlot` above the pool's last one and not in
+the future is a new ballot for every member). Nothing was applied at the dead `refSlot`, so the
+next report is still the frame's value report and no frame is lost. A new member set
+(`setMembers`, through the timelock) also voids every open vote.
+
 What a dishonest or compromised oracle (quorum) can do, and what limits it:
 
 | Attack | Effect | Limit |
@@ -977,7 +989,8 @@ without building this repo.
 
 1. **Source of truth:** `src/interfaces/*.sol` here.
 2. **Release:** a tag `vX.Y.Z` on `main` runs CI. CI builds with the pinned compiler and writes:
-   - `abi/IStakingPool.json`, `abi/IStakingPoolRegistry.json`, `abi/ICommissionSplitter.json`:
+   - `abi/IStakingPool.json`, `abi/IStakingPoolRegistry.json`, `abi/ICommissionSplitter.json`,
+     `abi/IOracleCommittee.json`:
      plain ABI arrays from `out/<Name>.sol/<Name>.json` → `.abi`.
    - `abi/index.ts`: the same ABIs `as const`, for typed ethers v6 and viem calls.
    - `deployments.json`: `chainId → { registry, beacon, commissionSplitter, deployBlock }` (empty
