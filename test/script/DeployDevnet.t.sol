@@ -7,6 +7,8 @@ import {ICommissionSplitter} from "../../src/interfaces/ICommissionSplitter.sol"
 import {IStakingPool} from "../../src/interfaces/IStakingPool.sol";
 import {IStakingPoolRegistry} from "../../src/interfaces/IStakingPoolRegistry.sol";
 import {PoolConstants} from "../../src/pool/PoolConstants.sol";
+import {StakingPool} from "../../src/pool/StakingPool.sol";
+import {PoolDefaults} from "../../src/pool/StakingPoolStorage.sol";
 import {WithdrawalRequestsMock} from "../mocks/WithdrawalRequestsMock.sol";
 import {SystemContracts} from "../utils/SystemContracts.sol";
 
@@ -186,6 +188,42 @@ contract DeployDevnetTest is SystemContracts {
         assertTrue(d.timelock.hasRole(d.timelock.PROPOSER_ROLE(), multisig), "multisig proposes");
         assertTrue(d.timelock.hasRole(d.timelock.EXECUTOR_ROLE(), multisig), "multisig executes");
         assertTrue(d.timelock.hasRole(d.timelock.CANCELLER_ROLE(), multisig), "guardian cancels");
+    }
+
+    /// @dev Every devnet pool default, as the deployed registry hands it to a new pool, against
+    ///      the plan: D13 and D2 (devnet 1 h), A10 (vetted key limit 16), A5 (exit timings), with
+    ///      6 s slots and 32-slot epochs (192 s per epoch).
+    function test_dryRun_poolDefaultsMatchPlan() public {
+        Deployment memory d = _dryRun(_inputs());
+        PoolDefaults memory plan = PoolDefaults({
+            commissionTimelock: 3600, // D2/D13 devnet: 1 h
+            forcedExitDelay: 3600, // D13 devnet: 1 h
+            bufferTargetBps: 500, // D13 BUFFER_TARGET_BPS
+            vettedKeyLimit: 16, // A10 devnet
+            maxRewardAprBps: 1500, // D13 MAX_REWARD_APR_BPS
+            maxLossBps: 500, // D13 MAX_LOSS_BPS
+            maxReportGap: 604_800, // D13 MAX_REPORT_GAP: 7 days
+            lossConfirmSlots: 14_400, // A5 LOSS_CONFIRM_SLOTS: 2 frames of 7 200 slots
+            minExitAge: 52_224, // A5 MIN_EXIT_AGE: (256 + 16) epochs × 192 s
+            exitRequestTimeout: 44_160 // A5 EXIT_REQUEST_TIMEOUT: (5 + 225) epochs × 192 s
+        });
+        IStakingPoolRegistry.PoolParams memory params = IStakingPoolRegistry.PoolParams({
+            name: "Devnet pool 1",
+            operator: operator,
+            oracle: d.poolOracle,
+            guardian: multisig,
+            commissionRecipient: d.splitter,
+            commissionBps: 1000,
+            minDeposit: 1 ether
+        });
+        vm.deal(address(d.timelock), SEED);
+
+        vm.expectCall(d.implementation, abi.encodeCall(StakingPool.initialize, (params, plan, address(d.timelock))));
+        vm.prank(address(d.timelock));
+        IStakingPool pool = IStakingPool(d.registry.createPool{value: SEED}(params));
+
+        assertEq(pool.commissionTimelock(), plan.commissionTimelock, "commission timelock on the pool");
+        assertEq(pool.forcedExitDelay(), plan.forcedExitDelay, "forced exit delay on the pool");
     }
 
     /// @dev The post-deploy steps of docs/deploy-devnet.md: the first pool through the timelock.
