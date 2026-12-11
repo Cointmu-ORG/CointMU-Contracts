@@ -14,7 +14,8 @@ struct DevnetInputs {
     /// DEVNET_SECONDS_PER_SLOT: must be 6.
     uint64 secondsPerSlot;
     /// DEVNET_MULTISIG: the 2-of-3 maintainers Safe, the timelock's proposer, executor and
-    /// canceller, and every pool's guardian (D4, D17).
+    /// canceller, and every pool's guardian (D4, D17). May be an EOA on the devnet only; a
+    /// non-devnet script must require contract code here (a 2-of-3 Safe, D4).
     address multisig;
     /// DEVNET_TREASURY: the splitter's first treasury (D9).
     address treasury;

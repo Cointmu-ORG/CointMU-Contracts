@@ -25,7 +25,10 @@ No pool is created. The first pool goes through the timelock afterwards (see bel
   it with `cast wallet import <keystore name> --interactive`. Never put a private key, a
   mnemonic or a keystore file in the repo or in an environment file inside it.
 - The addresses, all non-zero, on the devnet:
-  - the 2-of-3 maintainers multisig (proposer, executor, canceller, every pool's guardian);
+  - the 2-of-3 maintainers multisig (proposer, executor, canceller, every pool's guardian).
+    **On the devnet only**, `DEVNET_MULTISIG` may be an EOA: the script does not require code
+    at it. Any non-devnet deploy script (chain 1912 included) must require contract code at the
+    multisig address, a 2-of-3 Safe (D4), and refuse an EOA;
   - the team treasury (the splitter's first treasury, D9);
   - the devnet oracle EOA (D3).
 - The devnet's RPC endpoint (written `<devnet-host>` below; never commit the real address).

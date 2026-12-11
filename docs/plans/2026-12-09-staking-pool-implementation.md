@@ -627,6 +627,13 @@ timelock, and a fuzz test pinning WithdrawalQueue's share math to `PoolShares._t
 Docs: `docs/deploy-devnet.md`. Phase N on the devnet is done; the maintainers' ACC is the only
 gate before a run.
 
+**Requirement for the future chain 1912 deploy script (maintainers, PR #7 amendment):**
+`DEVNET_MULTISIG` may be an EOA on the devnet only. Any non-devnet deploy script must require
+contract code at the multisig address (the 2-of-3 Safe, D4) and refuse an EOA, and must re-check
+`SLOTS_PER_EPOCH`, `MIN_VALIDATOR_WITHDRAWABILITY_DELAY` and `FRAME_SLOTS` against chain 1912's
+beacon config. The devnet script also gained `ChainClockOffSlotGrid` (the chain's block time
+must sit on the pinned genesis' 6 s slot grid) after the fresh review.
+
 ## Execution order and gates
 
 1. Maintainers ACC section A (done 2026-12-09, A4 changed). If the pool implementation is over
