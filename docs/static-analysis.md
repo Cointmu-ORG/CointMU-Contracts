@@ -18,6 +18,12 @@ docs/static-analysis.md)`, and the reason is in this table. No detector is turne
 | `uninitialized-local` | `ValidatorLogic._checkDisjoint`, `DepositData._toLittleEndian64`, `PoolGovernance.setRole`, `PoolGovernance._validateParameter` | Explicit zero initial values. |
 | `arbitrary-send-eth` (partly) | `PoolWithdrawals._sendValue` | Replaced by `_sendToCaller(amount)`: the only destination is `msg.sender`. Slither still reports it; see below. |
 
+## Fixed (oracle committee, PR 3)
+
+| Detector | Location | Fix |
+|---|---|---|
+| `shadowing-local` | `IOracleCommittee.setMembers(members, quorum)` | Parameters renamed `newMembers`, `newQuorum` (same selector; ABI JSON names only). |
+
 ## Suppressed (Low or higher)
 
 | Detector | Location | Why it stays |

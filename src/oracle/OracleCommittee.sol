@@ -58,9 +58,9 @@ contract OracleCommittee is IOracleCommittee {
     }
 
     /// @inheritdoc IOracleCommittee
-    function setMembers(address[] calldata members_, uint8 quorum_) external {
+    function setMembers(address[] calldata newMembers, uint8 newQuorum) external {
         if (msg.sender != owner) revert Unauthorized(msg.sender);
-        _setMembers(members_, quorum_);
+        _setMembers(newMembers, newQuorum);
     }
 
     /// @inheritdoc IOracleCommittee

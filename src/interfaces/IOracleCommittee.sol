@@ -57,10 +57,10 @@ interface IOracleCommittee {
     // Owner (the governance timelock, D4)
     // ---------------------------------------------------------------------------------------
 
-    /// @notice Replaces the member set. `quorum` must be > members / 2 and <= members; at most
+    /// @notice Replaces the member set. `newQuorum` must be > members / 2 and <= members; at most
     ///         `maxMembers()` members, none zero or repeated. Bumps `membersVersion()`, which
     ///         voids every open vote.
-    function setMembers(address[] calldata members, uint8 quorum) external;
+    function setMembers(address[] calldata newMembers, uint8 newQuorum) external;
 
     // ---------------------------------------------------------------------------------------
     // Views
