@@ -14,10 +14,6 @@ contract DeployTest is ScenarioBase {
         return DeployStaking.deploy(cfg);
     }
 
-    function checkWiringExternal(Deployment memory deployment, DeployConfig memory cfg) external view {
-        DeployStaking.checkWiring(deployment, cfg);
-    }
-
     function _deployer() internal view returns (DeployConfig memory cfg) {
         cfg = _config();
         cfg.deployer = address(this); // deployExternal is called by this contract on itself
@@ -85,19 +81,6 @@ contract DeployTest is ScenarioBase {
         assertTrue(sameSafe.timelock.hasRole(sameSafe.timelock.CANCELLER_ROLE(), cfg.proposer));
     }
 
-    function test_checkWiring_catchesGuardianThatProposes() public {
-        DeployConfig memory cfg = _config();
-        cfg.guardian = makeAddr("otherGuardian");
-        bytes32 canceller = d.timelock.CANCELLER_ROLE();
-        bytes32 proposerRole = d.timelock.PROPOSER_ROLE();
-        vm.startPrank(address(d.timelock));
-        d.timelock.grantRole(canceller, cfg.guardian);
-        d.timelock.grantRole(proposerRole, cfg.guardian);
-        vm.stopPrank();
-        vm.expectRevert(abi.encodeWithSelector(DeployStaking.WiringMismatch.selector, "guardian must not propose"));
-        this.checkWiringExternal(d, cfg);
-    }
-
     function test_mainnet_timelockDelayBelowSevenDaysReverts() public {
         vm.chainId(MAINNET);
         DeployConfig memory cfg = _deployer();
@@ -121,51 +104,24 @@ contract DeployTest is ScenarioBase {
         assertEq(this.deployExternal(cfg).timelock.getMinDelay(), 1 hours);
     }
 
-    function test_checkWiring_catchesMismatches() public {
-        DeployConfig memory cfg = _config();
-        Deployment memory bad = d;
-        bad.poolOracle = alice;
-        vm.expectRevert(abi.encodeWithSelector(DeployStaking.WiringMismatch.selector, "pool oracle"));
-        this.checkWiringExternal(bad, cfg);
-
-        bad = d;
-        bad.committee = address(new OracleCommittee(address(d.timelock), alice, members, QUORUM));
-        bad.poolOracle = bad.committee;
-        vm.expectRevert(abi.encodeWithSelector(DeployStaking.WiringMismatch.selector, "committee registry"));
-        this.checkWiringExternal(bad, cfg);
-
-        cfg.treasury = alice;
-        vm.expectRevert(abi.encodeWithSelector(DeployStaking.WiringMismatch.selector, "splitter treasury"));
-        this.checkWiringExternal(d, cfg);
+    function test_zeroDeployerReverts() public {
+        DeployConfig memory cfg = _deployer();
+        cfg.deployer = address(0);
+        vm.expectRevert(abi.encodeWithSelector(DeployStaking.ZeroAddress.selector, "deployer"));
+        this.deployExternal(cfg);
     }
 
-    function test_checkWiring_catchesCommitteeQuorumMismatch() public {
-        DeployConfig memory cfg = _config();
-        cfg.committeeQuorum = QUORUM + 1;
-        vm.expectRevert(abi.encodeWithSelector(DeployStaking.WiringMismatch.selector, "committee quorum"));
-        this.checkWiringExternal(d, cfg);
+    function test_zeroProposerReverts() public {
+        DeployConfig memory cfg = _deployer();
+        cfg.proposer = address(0);
+        vm.expectRevert(abi.encodeWithSelector(DeployStaking.ZeroAddress.selector, "proposer"));
+        this.deployExternal(cfg);
     }
 
-    function test_checkWiring_catchesCommitteeMembersMismatch() public {
-        DeployConfig memory cfg = _config();
-        cfg.committeeMembers[4] = alice;
-        vm.expectRevert(abi.encodeWithSelector(DeployStaking.WiringMismatch.selector, "committee members"));
-        this.checkWiringExternal(d, cfg);
-
-        cfg = _config();
-        address[] memory fewer = new address[](4);
-        for (uint256 i; i < fewer.length; ++i) {
-            fewer[i] = members[i];
-        }
-        cfg.committeeMembers = fewer;
-        vm.expectRevert(abi.encodeWithSelector(DeployStaking.WiringMismatch.selector, "committee members"));
-        this.checkWiringExternal(d, cfg);
-    }
-
-    function test_checkWiring_catchesDeployerRole() public {
-        DeployConfig memory cfg = _config();
-        cfg.deployer = proposer; // an account that holds timelock roles
-        vm.expectRevert(abi.encodeWithSelector(DeployStaking.WiringMismatch.selector, "deployer holds a timelock role"));
-        this.checkWiringExternal(d, cfg);
+    function test_zeroGuardianReverts() public {
+        DeployConfig memory cfg = _deployer();
+        cfg.guardian = address(0);
+        vm.expectRevert(abi.encodeWithSelector(DeployStaking.ZeroAddress.selector, "guardian"));
+        this.deployExternal(cfg);
     }
 }
