@@ -322,7 +322,10 @@ interface IStakingPool {
     error StaleReport(uint64 refSlot, uint64 lastRefSlot);
     /// @notice A report failed a structural check and was rejected. `check` names it, for
     ///         example keccak256("REF_SLOT_IN_FUTURE"), keccak256("PROCESSED_DEPOSITS") or
-    ///         keccak256("EL_RECEIVED"). Rise and loss bounds hold a report instead.
+    ///         keccak256("EL_RECEIVED"), or keccak256("SPLIT_CONTINUATION") for a report within
+    ///         one frame of the last value report that is not a continuation (spec 5.3; `value`
+    ///         is its refSlot, `limit` the first slot a value report may use). Rise and loss
+    ///         bounds hold a report instead.
     error ReportOutOfBounds(bytes32 check, uint256 value, uint256 limit);
     /// @notice The current EIP-7002 fee is above the caller's `maxFeePerRequest`.
     error ExitFeeAboveLimit(uint256 fee, uint256 maxFee);
@@ -436,6 +439,9 @@ interface IStakingPool {
     ///         `elReceivedWei`; if it still breaks the rise bound, or breaks the loss bound, it is
     ///         held instead (ReportHeld). A held loss is applied when a later report, at least
     ///         `LOSS_CONFIRM_SLOTS` after the first held refSlot, also breaks the loss bound.
+    ///         Within one frame (7 200 slots) of the last value report, applied or held, only a
+    ///         continuation is accepted: the stored CL figures and `elReceivedWei` 0, so only
+    ///         validator statuses move; it reverts ReportIsHeld while a report is held (spec 5.3).
     /// @dev When it mints commission shares, it then calls
     ///      `ICommissionSplitter(commissionRecipient()).onCommissionMinted(operator(), shares)`,
     ///      so the commission is attributed to the operator, ratio and treasury of this report

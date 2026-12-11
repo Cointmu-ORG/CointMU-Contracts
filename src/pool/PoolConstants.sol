@@ -72,6 +72,11 @@ library PoolConstants {
     /// genesis 30M). 1 500 keys keep the worst case under half that cap.
     uint256 internal constant MAX_VETTED_KEY_LIMIT = 1500;
 
+    /// Slots in one oracle frame (D13: 225 epochs; 7 200 slots on every chain, whatever the slot
+    /// time). A report less than one frame after the last value report must be a continuation
+    /// (spec 5.3).
+    uint64 internal constant FRAME_SLOTS = 225 * SLOTS_PER_EPOCH;
+
     // Reasons of ReportHeld.
     bytes32 internal constant REASON_MAX_RISE = keccak256("MAX_RISE");
     bytes32 internal constant REASON_MAX_LOSS = keccak256("MAX_LOSS");
@@ -82,4 +87,5 @@ library PoolConstants {
     bytes32 internal constant CHECK_EL_RECEIVED = keccak256("EL_RECEIVED");
     bytes32 internal constant CHECK_VALIDATOR_STATUS = keccak256("VALIDATOR_STATUS");
     bytes32 internal constant CHECK_VALIDATOR_ORDER = keccak256("VALIDATOR_ORDER");
+    bytes32 internal constant CHECK_SPLIT_CONTINUATION = keccak256("SPLIT_CONTINUATION");
 }

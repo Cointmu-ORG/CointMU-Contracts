@@ -136,8 +136,9 @@ contract UpgradeTest is SystemContracts {
         pool.requestPartialWithdrawal{value: 1}(0, 1, 1);
         partialSlot = _currentSlot();
 
-        // A rise far above the bound with no EL income: held (spec 5.5).
-        vm.warp(block.timestamp + 1 hours);
+        // A rise far above the bound with no EL income: held (spec 5.5). One frame (7 200 slots)
+        // after the first report, so it is a value report, not a continuation (spec 5.3).
+        vm.warp(block.timestamp + 12 hours);
         IStakingPool.OracleReport memory big;
         big.refSlot = _currentSlot();
         big.clBalanceGwei = 34e9;
@@ -340,7 +341,11 @@ contract UpgradeTest is SystemContracts {
         assertEq(_word(19), 1, "depositsPaused | reportsPaused");
         // Held report.
         assertEq(_word(20), uint256(heldHash), "heldReportHash");
-        assertEq(_word(21), uint256(heldRefSlot) | (uint256(heldRefSlot) << 64), "heldRefSlot | firstHeldRefSlot");
+        assertEq(
+            _word(21),
+            uint256(heldRefSlot) | (uint256(heldRefSlot) << 64) | (uint256(heldRefSlot) << 128),
+            "heldRefSlot | firstHeldRefSlot | lastValueRefSlot"
+        );
         assertEq(_word(22), uint256(keccak256("MAX_RISE")), "heldReason");
         // Withdrawal queue.
         bytes32 firstRequest = _mapSlot(bytes32(uint256(1)), 23);

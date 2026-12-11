@@ -242,6 +242,38 @@ A report that breaks any of these rules is **rejected as a whole**: it reverts w
 nothing changes. It is never held. The oracle must sort and de-duplicate the lists before it
 submits.
 
+**Snapshot rules.** The balance fields of a report describe the whole pool at `refSlot`. The
+id lists only move statuses and never enter the valuation (`totalAssets` = buffer +
+`clBalanceGwei` + in-flight deposits, 5.2), so a report that lists some validators and not
+others still counts every validator exactly once:
+
+1. `clBalanceGwei` covers **every validator whose withdrawal credentials equal
+   `withdrawalCredentials()`**, whatever its status in the pool and whether or not this report
+   lists it. A pre-deposited key that is not confirmed yet counts its 1 CMU here once the
+   beacon chain has processed the deposit; leaving it out would show its 1 CMU as a loss, and
+   confirming it later as a rise. Keys with foreign credentials (front-run, 10.1) are not pool
+   validators: their processed pre-deposit is in `clProcessedDepositsGwei` and in no balance,
+   which is the 1 CMU loss of D8, recognised once, whether or not the key is listed as invalid.
+2. A **continuation** repeats the `clBalanceGwei` and `clProcessedDepositsGwei` of the report
+   that opened its batch (the pool's stored figures) and sets `elReceivedWei` to 0. Its value
+   change is exactly 0: no rise, no loss, no commission, no splitter call. CMU that arrived after
+   the opening report waits for the next value report.
+
+**Continuation rule and minimum gap.** A *value report* is any report at least one frame
+(`FRAME_SLOTS` = 225 epochs = 7 200 slots) after the last value report, applied or held. Within
+that frame the pool accepts only continuations: a report whose `refSlot` is below the last value
+report's `refSlot` + 7 200 must carry the stored `clBalanceGwei` and `clProcessedDepositsGwei`
+and `elReceivedWei` = 0, else it reverts with `ReportOutOfBounds(keccak256("SPLIT_CONTINUATION"),
+refSlot, firstValueSlot)`, where `firstValueSlot` is the first slot a value report may use. A
+report exactly 7 200 slots after the last value report is a value report. Continuations do not
+move the frame. While a report is held (5.5), a continuation reverts with `ReportIsHeld`: the
+status updates it carries wait until the guardian or the owner confirms or rejects the hold, or
+a value report one frame later replaces or confirms it. So the value moves at most once per
+frame, whatever the oracle sends: a loss above the bound cannot be applied in pieces by rapid
+reports, and the rise bound, which scales with `refSlot` time, is never measured over a few
+slots. The frame is a constant of the `ReportChecks` library, not an owner parameter; changing
+it is an implementation upgrade.
+
 `elReceivedWei` is taken at `refSlot`, not at the time of the report transaction, to avoid double
 counting. Suppose a validator's balance `B` is in `clBalance` at `refSlot` and is swept to the
 pool before the report lands. If the pool counted its balance at report time, `B` would be
@@ -257,6 +289,7 @@ sequenceDiagram
     P->>P: require !reportsPaused, refSlot > lastRefSlot, refSlot <= current slot
     P->>P: require clProcessedDeposits in [previous, totalDeposited], elReceived <= unaccounted
     P->>P: require id lists sorted, disjoint and allowed by status, else revert (no hold)
+    P->>P: within one frame of the last value report: require a continuation, not held, else revert
     P->>P: pre = totalAssets(), post = value with the report, rewards = post - pre (signed)
     alt rewards above the rise bound (5.5)
         P->>P: defer part of elReceived, if CL growth alone is still above, hold and stop
@@ -336,7 +369,9 @@ While a report is held (`poolSummary().isReportHeld`, `heldReport()`):
 - `predeposit`, `stake` and finalization stop. `submitReport` keeps running.
 - `requestWithdraw`, `claim` and exits stay open. New tickets are safe: their value is
   `min(...)`, so they also bear a loss once it is confirmed.
-- A newer report replaces the held one:
+- A newer value report replaces the held one. A held report starts a frame like any value
+  report, so the replacement comes at least one frame (7 200 slots) after it (5.3); until then
+  only the guardian or the owner can resolve the hold, and continuations wait:
   - If it passes the bounds, it is applied and the hold clears (the held report was a glitch).
   - If it breaks a bound again, it becomes the held report. The loss window still counts from
     the first held `refSlot`.
@@ -873,6 +908,8 @@ keep working.
 | Operator | Redirect fee-recipient rewards | Users lose EL rewards | Oracle flags it (D10) | Not enforceable on-chain |
 | Operator | Raise commission | Takes more of the rewards | Cap, timelock, owner can cancel (9) | Up to the cap |
 | Oracle quorum | Misreport within the bounds, every frame | Slow mispricing | Monitoring, guardian pauses reports, owner replaces the oracle | Up to the bound per frame until noticed; proofs reduce it (D15) |
+| Oracle quorum | Send rapid reports to apply a loss above the bound in pieces, or to clear a hold | Step change in price without a hold | At most one value report per frame; within a frame only continuations, which move no value and revert while a report is held (5.3) | None known |
+| Oracle quorum (or a real hold) | A held report blocks continuations | Status updates (confirmations, exits, dropped exits) wait; staking of confirmed keys and the forced-exit count lag | The guardian confirms or rejects at once; otherwise a value report one frame later replaces or confirms the hold (5.3, 5.5) | **Accepted cost:** updates wait up to one frame, or `LOSS_CONFIRM_SLOTS` for a held loss the guardian leaves alone. No value is lost |
 | Oracle quorum | Large fake rise or loss | Step change in price | Held (5.5); the guardian rejects it | A fake loss applies if a second fake report lands `LOSS_CONFIRM_SLOTS` later and the guardian has not acted |
 | Oracle quorum | Confirm a front-run key | 31 CMU staked into a foreign validator | Vetted key limit; credential proofs (D15) | Until v1.1 |
 | Oracle quorum | Stop reporting | No finalization; withdrawals stall | Owner replaces the oracle (timelock) | Stall for the timelock delay (D3) |

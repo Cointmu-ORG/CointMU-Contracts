@@ -49,9 +49,15 @@ library ReportChecks {
         }
     }
 
-    /// @notice Applies the rise and loss bounds. A rise above the bound is deferred from
+    /// @notice Applies the continuation rule, then the rise and loss bounds (spec 5.3, 5.5).
+    ///         Less than one frame after the last value report, a report must be a
+    ///         continuation: the stored CL figures and no elReceivedWei, so it moves only
+    ///         validator statuses; while a report is held it reverts ReportIsHeld. Any other
+    ///         report is a value report: a rise above the bound is deferred from
     ///         `elReceivedWei` if it can be, else the report is held; a loss above the bound is
     ///         held unless it confirms an earlier held loss.
+    /// @dev Called only by submitReport. A held report also starts a new frame, so nothing but
+    ///      the guardian, the owner or a fresh report one frame later resolves it.
     /// @return applies False when the report was held.
     /// @return bounded The assessment after any deferral.
     function applyBounds(
@@ -60,10 +66,33 @@ library ReportChecks {
         Assessment memory a,
         uint256 secondsPerSlot
     ) external returns (bool applies, Assessment memory bounded) {
+        uint64 anchor = l.lastValueRefSlot;
+        if (anchor != 0 && r.refSlot < anchor + PoolConstants.FRAME_SLOTS) {
+            _checkContinuation(l, r, anchor);
+            return (true, a); // the stored figures give rewards == 0 exactly
+        }
+        l.lastValueRefSlot = r.refSlot;
+
         if (a.rewards > 0) applies = _boundRise(l, r, a, secondsPerSlot);
         else if (a.rewards < 0) applies = _boundLoss(l, r, a);
         else applies = true;
         bounded = a;
+    }
+
+    function _checkContinuation(
+        StakingPoolStorage.Layout storage l,
+        IStakingPool.OracleReport calldata r,
+        uint64 anchor
+    ) private view {
+        if (l.heldReportHash != bytes32(0)) revert IStakingPool.ReportIsHeld(l.heldRefSlot);
+        if (
+            r.clBalanceGwei != l.clBalanceGwei || r.clProcessedDepositsGwei != l.clProcessedDepositsGwei
+                || r.elReceivedWei != 0
+        ) {
+            revert IStakingPool.ReportOutOfBounds(
+                PoolConstants.CHECK_SPLIT_CONTINUATION, r.refSlot, anchor + PoolConstants.FRAME_SLOTS
+            );
+        }
     }
 
     function _boundRise(

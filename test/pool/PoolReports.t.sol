@@ -236,7 +236,17 @@ contract PoolReportsTest is PoolFixture {
         assertEq(heldSlot, second.refSlot);
         assertEq(firstHeld, first.refSlot, "window counts from the first held slot");
 
+        // The replacement starts a new frame (spec 5.3): nothing moves the value until it ends.
         vm.warp(block.timestamp + SECONDS_PER_SLOT);
+        IStakingPool.OracleReport memory early = _baseReport();
+        early.clBalanceGwei = 90e9;
+        vm.prank(oracle);
+        vm.expectRevert(abi.encodeWithSelector(IStakingPool.ReportIsHeld.selector, second.refSlot));
+        pool.submitReport(early);
+
+        // One frame after the replacement: 21 599 slots after the first held loss, only 7 200
+        // after the second, so it confirms only because the window counts from the first.
+        vm.warp(block.timestamp + (7200 - 1) * SECONDS_PER_SLOT);
         IStakingPool.OracleReport memory third = _baseReport();
         third.clBalanceGwei = 90e9;
         vm.expectEmit(true, true, false, false, address(pool));
@@ -250,7 +260,8 @@ contract PoolReportsTest is PoolFixture {
 
     function test_report_lossWindowRestartsAfterRiseHold() public {
         IStakingPool.OracleReport memory rise = _holdRise();
-        IStakingPool.OracleReport memory loss = _reportAfter(1 hours);
+        // One frame later: within a frame of the hold only continuations are allowed (spec 5.3).
+        IStakingPool.OracleReport memory loss = _reportAfter(12 hours);
         loss.clBalanceGwei = 90e9;
         _submit(loss);
         (,, uint64 firstHeld, bytes32 reason) = pool.heldReport();
@@ -261,7 +272,8 @@ contract PoolReportsTest is PoolFixture {
 
     function test_report_newerPassingReportClearsHold() public {
         _holdRise();
-        IStakingPool.OracleReport memory r = _reportAfter(1 hours);
+        // One frame later: within a frame of the hold only continuations are allowed (spec 5.3).
+        IStakingPool.OracleReport memory r = _reportAfter(12 hours);
         _submit(r);
         (bytes32 heldHash,,,) = pool.heldReport();
         assertEq(heldHash, bytes32(0));
