@@ -231,7 +231,7 @@ Value moves between the terms without changing the total:
 | `invalidValidatorIds` | Pre-deposited keys with foreign credentials or an invalid deposit |
 | `exitedValidatorIds` | Validators whose full balance has been swept to the pool |
 | `droppedExitValidatorIds` | `ExitRequested` validators still active `EXIT_REQUEST_TIMEOUT` after the request: the beacon chain dropped it (7.1) |
-| `finalizeUpToRequestId` | Finalize tickets up to this id, liquidity permitting |
+| `finalizeUpToRequestId` | Finalize tickets up to this id, liquidity permitting, at most 30 per report |
 
 **Validator id lists.** Each of the four id lists must be strictly increasing (sorted, no
 duplicates). `confirmedValidatorIds` and `invalidValidatorIds` share no id, and neither do
@@ -241,6 +241,79 @@ A report that breaks any of these rules is **rejected as a whole**: it reverts w
 `ReportOutOfBounds(keccak256("VALIDATOR_STATUS"), id, status)` or `UnknownValidator(id)`, and
 nothing changes. It is never held. The oracle must sort and de-duplicate the lists before it
 submits.
+
+**Snapshot rules.** The balance fields of a report describe the whole pool at `refSlot`. The
+id lists only move statuses and never enter the valuation (`totalAssets` = buffer +
+`clBalanceGwei` + in-flight deposits, 5.2), so a report that lists some validators and not
+others still counts every validator exactly once:
+
+1. `clBalanceGwei` covers **every validator whose withdrawal credentials equal
+   `withdrawalCredentials()`**, whatever its status in the pool and whether or not this report
+   lists it. A pre-deposited key that is not confirmed yet counts its 1 CMU here once the
+   beacon chain has processed the deposit; leaving it out would show its 1 CMU as a loss, and
+   confirming it later as a rise. Keys with foreign credentials (front-run, 10.1) are not pool
+   validators: their processed pre-deposit is in `clProcessedDepositsGwei` and in no balance,
+   which is the 1 CMU loss of D8, recognised once, whether or not the key is listed as invalid.
+2. A **continuation** repeats the `clBalanceGwei` and `clProcessedDepositsGwei` of the report
+   that opened its batch (the pool's stored figures) and sets `elReceivedWei` to 0. Its value
+   change is exactly 0: no rise, no loss, no commission, no splitter call. CMU that arrived after
+   the opening report waits for the next value report.
+
+**Continuation rule and minimum gap.** A *value report* is any report at least one frame
+(`FRAME_SLOTS` = 225 epochs = 7 200 slots) after the last value report, applied or held. Within
+that frame the pool accepts only continuations: a report whose `refSlot` is below the last value
+report's `refSlot` + 7 200 must carry the stored `clBalanceGwei` and `clProcessedDepositsGwei`
+and `elReceivedWei` = 0, else it reverts with `ReportOutOfBounds(keccak256("SPLIT_CONTINUATION"),
+refSlot, firstValueSlot)`, where `firstValueSlot` is the first slot a value report may use. A
+report exactly 7 200 slots after the last value report is a value report. Continuations do not
+move the frame. While a report is held (5.5), a continuation reverts with `ReportIsHeld`: the
+status updates it carries wait until the guardian or the owner confirms or rejects the hold, or
+a value report one frame later replaces or confirms it. So the value moves at most once per
+frame, whatever the oracle sends: a loss above the bound cannot be applied in pieces by rapid
+reports, and the rise bound, which scales with `refSlot` time, is never measured over a few
+slots. A value report's Δt for the rise bound runs from the slot its stored CL figures describe:
+the last value report's `refSlot` if that report applied, else `lastRefSlot` (the last value
+report is still held, or there is none yet). Continuations move `lastRefSlot` but not the CL
+figures, so a status-only continuation late in a frame does not shrink the next allowance. After a
+rejected hold followed by continuations, Δt runs from the rejected slot, at least one frame after
+the figures were taken: the bound is stricter than needed there, and an honest rise above it is
+held for the guardian. The frame is a constant of the `ReportChecks` library, not an owner parameter; changing
+it is an implementation upgrade.
+
+**At most 300 ids per report.** The four lists together may hold at most
+`MAX_VALIDATOR_UPDATES_PER_REPORT` = 300 ids; more reverts with
+`ReportOutOfBounds(keccak256("VALIDATOR_COUNT"), count, 300)` before any other list check. One id
+costs about 21 000 gas (status read and write, pubkey read for the event), so a report with all
+1 500 keys of a pool at the vetted key ceiling would need about 31.8M gas, above the 2^24
+transaction gas cap of Osaka (EIP-7825). The oracle **must split a larger batch into
+consecutive reports**:
+
+1. The **opening report** is the frame's value report at `refSlot` S, with its full snapshot
+   (5.3 snapshot rules) and the first 300 ids.
+2. Each **continuation** takes the next `refSlot` (S + 1, S + 2, ...; any slot above the last
+   report and not in the future), repeats the opening report's `clBalanceGwei` and
+   `clProcessedDepositsGwei` with `elReceivedWei` = 0, and carries the next 300 ids. All
+   continuations land before S + 7 200.
+3. Each id goes in exactly one report of the batch, in the list it belongs to; each list stays
+   strictly increasing within its report. `finalizeUpToRequestId` may be repeated or raised in
+   continuations; each report finalizes at most 30 requests (below).
+4. If the opening report is held, the continuations wait until the hold is resolved (they revert
+   with `ReportIsHeld` meanwhile). Ids that do not fit before S + 7 200 go with the next frame's
+   value report.
+
+Five reports therefore move 1 500 statuses in about 30 s, with the same final state as one
+unbounded report: the value moves once, in the opening report.
+
+**At most 30 finalizations per report.** One report finalizes at most
+`MAX_FINALIZATIONS_PER_REPORT` = 30 withdrawal requests, in id order, from
+`lastFinalizedRequestId` + 1. A `finalizeUpToRequestId` further than that stops at the cap; it
+does not revert, so a long queue never stops a report from landing. One finalization costs about
+50 000 gas (the request's slots, the owner's escrow, the event), so the worst forwarding vote (300
+ids, 30 finalizations, a commission mint and the splitter hook, calldata included) costs about
+8.12M gas, under half of 2^24. **Ruling:** continuations finalize too, at the price the opening
+report set, so the oracle drains a longer queue with more continuations in the same frame; the
+rest go with later reports. The cap is a constant of the `WithdrawalQueue` library, not an owner
+parameter.
 
 `elReceivedWei` is taken at `refSlot`, not at the time of the report transaction, to avoid double
 counting. Suppose a validator's balance `B` is in `clBalance` at `refSlot` and is swept to the
@@ -257,6 +330,7 @@ sequenceDiagram
     P->>P: require !reportsPaused, refSlot > lastRefSlot, refSlot <= current slot
     P->>P: require clProcessedDeposits in [previous, totalDeposited], elReceived <= unaccounted
     P->>P: require id lists sorted, disjoint and allowed by status, else revert (no hold)
+    P->>P: within one frame of the last value report: require a continuation, not held, else revert
     P->>P: pre = totalAssets(), post = value with the report, rewards = post - pre (signed)
     alt rewards above the rise bound (5.5)
         P->>P: defer part of elReceived, if CL growth alone is still above, hold and stop
@@ -281,6 +355,18 @@ sequenceDiagram
 
 The beacon-roots contract (EIP-4788) is live on the devnet (verified, section 17). So C is
 available for credential checks without new infrastructure.
+
+**Committee (`IOracleCommittee`, model B).** Each member votes once per pool and `refSlot`
+under the current member set; the vote that reaches the quorum forwards the report to the pool
+in the same transaction. If the pool reverts (a malformed report, 5.3, or a stale one), that
+vote reverts and is not spent, so the members who have not voted can still forward a corrected
+report for the same `refSlot`. Votes already spent on a bad report stay spent: with 5 members
+and a quorum of 3, two votes on a malformed report leave exactly three members, and votes split
+across several bad reports can leave fewer than the quorum. That `refSlot` is then unreachable,
+by design: the members move to the next slot (any `refSlot` above the pool's last one and not in
+the future is a new ballot for every member). Nothing was applied at the dead `refSlot`, so the
+next report is still the frame's value report and no frame is lost. A new member set
+(`setMembers`, through the timelock) also voids every open vote.
 
 What a dishonest or compromised oracle (quorum) can do, and what limits it:
 
@@ -336,7 +422,9 @@ While a report is held (`poolSummary().isReportHeld`, `heldReport()`):
 - `predeposit`, `stake` and finalization stop. `submitReport` keeps running.
 - `requestWithdraw`, `claim` and exits stay open. New tickets are safe: their value is
   `min(...)`, so they also bear a loss once it is confirmed.
-- A newer report replaces the held one:
+- A newer value report replaces the held one. A held report starts a frame like any value
+  report, so the replacement comes at least one frame (7 200 slots) after it (5.3); until then
+  only the guardian or the owner can resolve the hold, and continuations wait:
   - If it passes the bounds, it is applied and the hold clears (the held report was a glitch).
   - If it breaks a bound again, it becomes the held report. The loss window still counts from
     the first held `refSlot`.
@@ -873,6 +961,10 @@ keep working.
 | Operator | Redirect fee-recipient rewards | Users lose EL rewards | Oracle flags it (D10) | Not enforceable on-chain |
 | Operator | Raise commission | Takes more of the rewards | Cap, timelock, owner can cancel (9) | Up to the cap |
 | Oracle quorum | Misreport within the bounds, every frame | Slow mispricing | Monitoring, guardian pauses reports, owner replaces the oracle | Up to the bound per frame until noticed; proofs reduce it (D15) |
+| Oracle quorum | Send rapid reports to apply a loss above the bound in pieces, or to clear a hold | Step change in price without a hold | At most one value report per frame; within a frame only continuations, which move no value and revert while a report is held (5.3) | None known |
+| Anyone | Withdrawal-request spam: split a deposit into thousands of tiny requests (each worth at least 1 wei) ahead of honest ones | Honest tickets behind the spam wait longer for finalization; the oracle pays for more continuations | A report finalizes at most 30 requests (5.3), so its gas stays bounded and every report lands; the spammer pays a new ticket's storage and a deposit per request, and its shares stay escrowed until it claims; FIFO keeps the order fair | Delay only: about one continuation (3 committee votes) per 30 spam requests; no CMU is mispriced |
+| Oracle quorum | Only ever send partial batches: leave some confirmed, invalid, exited or dropped ids out, frame after frame | Confirmed keys wait to be staked (the buffer earns nothing); exited validators still count as `ExitRequested` or `Staked`, so the forced-exit shortfall (7.1) counts their 32 CMU as still coming and forced exits trigger late or pick an exited key (the caller's fee is wasted); dropped exits are not retried | Balances are pool-wide (5.3 snapshot rules), so value stays exact whatever the lists hold; monitors compare each report's lists with the beacon chain; the guardian pauses reports and the owner replaces the oracle | Liveness only, like withholding reports; no CMU is mispriced |
+| Oracle quorum (or a real hold) | A held report blocks continuations | Status updates (confirmations, exits, dropped exits) wait; staking of confirmed keys and the forced-exit count lag | The guardian confirms or rejects at once; otherwise a value report one frame later replaces or confirms the hold (5.3, 5.5) | **Accepted cost:** updates wait up to one frame, or `LOSS_CONFIRM_SLOTS` for a held loss the guardian leaves alone. No value is lost |
 | Oracle quorum | Large fake rise or loss | Step change in price | Held (5.5); the guardian rejects it | A fake loss applies if a second fake report lands `LOSS_CONFIRM_SLOTS` later and the guardian has not acted |
 | Oracle quorum | Confirm a front-run key | 31 CMU staked into a foreign validator | Vetted key limit; credential proofs (D15) | Until v1.1 |
 | Oracle quorum | Stop reporting | No finalization; withdrawals stall | Owner replaces the oracle (timelock) | Stall for the timelock delay (D3) |
@@ -915,7 +1007,8 @@ without building this repo.
 
 1. **Source of truth:** `src/interfaces/*.sol` here.
 2. **Release:** a tag `vX.Y.Z` on `main` runs CI. CI builds with the pinned compiler and writes:
-   - `abi/IStakingPool.json`, `abi/IStakingPoolRegistry.json`, `abi/ICommissionSplitter.json`:
+   - `abi/IStakingPool.json`, `abi/IStakingPoolRegistry.json`, `abi/ICommissionSplitter.json`,
+     `abi/IOracleCommittee.json`:
      plain ABI arrays from `out/<Name>.sol/<Name>.json` → `.abi`.
    - `abi/index.ts`: the same ABIs `as const`, for typed ethers v6 and viem calls.
    - `deployments.json`: `chainId → { registry, beacon, commissionSplitter, deployBlock }` (empty

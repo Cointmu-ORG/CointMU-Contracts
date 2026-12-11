@@ -66,6 +66,13 @@ library ValidatorLogic {
     /// @notice Rejects a report whose validator lists are unsorted, overlap, name unknown ids or
     ///         ids in a status the transition does not allow (plan Task 4 ruling).
     function checkUpdates(StakingPoolStorage.Layout storage l, IStakingPool.OracleReport calldata r) external view {
+        uint256 count = r.confirmedValidatorIds.length + r.invalidValidatorIds.length + r.exitedValidatorIds.length
+            + r.droppedExitValidatorIds.length;
+        if (count > PoolConstants.MAX_VALIDATOR_UPDATES_PER_REPORT) {
+            revert IStakingPool.ReportOutOfBounds(
+                PoolConstants.CHECK_VALIDATOR_COUNT, count, PoolConstants.MAX_VALIDATOR_UPDATES_PER_REPORT
+            );
+        }
         _checkList(
             l,
             r.confirmedValidatorIds,

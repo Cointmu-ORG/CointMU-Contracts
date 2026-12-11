@@ -80,6 +80,9 @@ abstract contract StakingPoolStorage is IStakingPool {
         bytes32 heldReportHash;
         uint64 heldRefSlot;
         uint64 firstHeldRefSlot;
+        /// refSlot of the last report that could move the value, applied or held (spec 5.3);
+        /// 0 = none. Packed into the unused bytes of the held-report slot: no offset moves.
+        uint64 lastValueRefSlot;
         bytes32 heldReason;
         // Withdrawal queue (spec 6).
         mapping(uint256 requestId => WithdrawalRequest) requests;

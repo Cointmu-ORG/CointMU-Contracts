@@ -141,7 +141,9 @@ interface IStakingPool {
         /// Each of the four id lists must be strictly increasing (sorted, no duplicates);
         /// confirmed and invalid share no id, nor do exited and dropped. A report that breaks
         /// this, or names an id whose status forbids the change, reverts as a whole
-        /// (ReportOutOfBounds or UnknownValidator) and is never held (spec 5.3).
+        /// (ReportOutOfBounds or UnknownValidator) and is never held (spec 5.3). The four lists
+        /// together hold at most 300 ids (ReportOutOfBounds "VALIDATOR_COUNT"); a larger batch
+        /// is split into a value report and continuations (spec 5.3).
         uint256[] confirmedValidatorIds;
         /// Predeposited validators with foreign credentials or an invalid deposit.
         uint256[] invalidValidatorIds;
@@ -150,7 +152,8 @@ interface IStakingPool {
         /// ExitRequested validators still active `EXIT_REQUEST_TIMEOUT` after the request: the
         /// beacon chain dropped it. They return to Staked so they can be picked again.
         uint256[] droppedExitValidatorIds;
-        /// Finalize pending requests up to and including this id (0 = finalize none).
+        /// Finalize pending requests up to and including this id (0 = finalize none), at most 30
+        /// per report (MAX_FINALIZATIONS_PER_REPORT); the rest wait for a later report.
         uint256 finalizeUpToRequestId;
     }
 
@@ -322,7 +325,10 @@ interface IStakingPool {
     error StaleReport(uint64 refSlot, uint64 lastRefSlot);
     /// @notice A report failed a structural check and was rejected. `check` names it, for
     ///         example keccak256("REF_SLOT_IN_FUTURE"), keccak256("PROCESSED_DEPOSITS") or
-    ///         keccak256("EL_RECEIVED"). Rise and loss bounds hold a report instead.
+    ///         keccak256("EL_RECEIVED"), or keccak256("SPLIT_CONTINUATION") for a report within
+    ///         one frame of the last value report that is not a continuation (spec 5.3; `value`
+    ///         is its refSlot, `limit` the first slot a value report may use). Rise and loss
+    ///         bounds hold a report instead.
     error ReportOutOfBounds(bytes32 check, uint256 value, uint256 limit);
     /// @notice The current EIP-7002 fee is above the caller's `maxFeePerRequest`.
     error ExitFeeAboveLimit(uint256 fee, uint256 maxFee);
@@ -431,11 +437,14 @@ interface IStakingPool {
 
     /// @notice Applies a report: updates accounting, mints commission, records validator status
     ///         changes and finalizes withdrawal requests up to `finalizeUpToRequestId` while
-    ///         liquidity allows.
+    ///         liquidity allows, at most 30 per report.
     ///         A report whose net change breaks the rise bound first defers part of
     ///         `elReceivedWei`; if it still breaks the rise bound, or breaks the loss bound, it is
     ///         held instead (ReportHeld). A held loss is applied when a later report, at least
     ///         `LOSS_CONFIRM_SLOTS` after the first held refSlot, also breaks the loss bound.
+    ///         Within one frame (7 200 slots) of the last value report, applied or held, only a
+    ///         continuation is accepted: the stored CL figures and `elReceivedWei` 0, so only
+    ///         validator statuses move; it reverts ReportIsHeld while a report is held (spec 5.3).
     /// @dev When it mints commission shares, it then calls
     ///      `ICommissionSplitter(commissionRecipient()).onCommissionMinted(operator(), shares)`,
     ///      so the commission is attributed to the operator, ratio and treasury of this report

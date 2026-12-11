@@ -1,0 +1,155 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.39;
+
+import {TimelockController} from "@openzeppelin/contracts/governance/TimelockController.sol";
+import {UpgradeableBeacon} from "@openzeppelin/contracts/proxy/beacon/UpgradeableBeacon.sol";
+import {ICommissionSplitter} from "../src/interfaces/ICommissionSplitter.sol";
+import {OracleCommittee} from "../src/oracle/OracleCommittee.sol";
+import {StakingPool} from "../src/pool/StakingPool.sol";
+import {PoolDefaults} from "../src/pool/StakingPoolStorage.sol";
+import {StakingPoolRegistry} from "../src/registry/StakingPoolRegistry.sol";
+
+/// @notice Everything one deployment needs. No pool is created here: pools are created later by
+///         the timelock through `registry.createPool` (D7).
+struct DeployConfig {
+    /// The account that sends the deployment transactions. It is the timelock's admin for the
+    /// two calls that grant the guardian the canceller role and renounce the admin role.
+    address deployer;
+    uint64 genesisTime;
+    uint64 secondsPerSlot;
+    /// TimelockController delay in seconds (A4): devnet 19129 one hour, chain 1912 at least 7 days.
+    uint256 timelockDelay;
+    /// The 2-of-3 maintainers multisig: the timelock's proposer and executor (D4).
+    address proposer;
+    /// The 2-of-3 maintainers multisig: the timelock's canceller and every pool's guardian (D17).
+    /// May equal `proposer` (D4); a different guardian must hold no other timelock role.
+    address guardian;
+    /// The team treasury: the splitter's first treasury (D9).
+    address treasury;
+    /// The pool oracle when there is no committee (devnet EOA, D3); zero when there is one.
+    address oracle;
+    /// The oracle committee's members (D3: 5 on mainnet); empty for a single-EOA oracle.
+    address[] committeeMembers;
+    uint8 committeeQuorum;
+    /// CMU each pool is seeded with (D13: 1 CMU).
+    uint256 seedAssets;
+    PoolDefaults defaults;
+}
+
+/// @notice What one deployment produced. `committee` is zero for a single-EOA oracle (D3).
+struct Deployment {
+    TimelockController timelock;
+    address implementation;
+    UpgradeableBeacon beacon;
+    StakingPoolRegistry registry;
+    address splitter;
+    address committee;
+    /// The address new pools take as `oracle`: the committee, or `DeployConfig.oracle`.
+    address poolOracle;
+}
+
+/// @title DeployStaking
+/// @notice Deploy logic shared by the tests and the deploy script (plan Task 11). Order: timelock,
+///         implementation, beacon, registry (which deploys its CommissionSplitter), committee.
+///         After deploying it checks the whole wiring and reverts on any mismatch.
+/// @dev UNAUDITED. Internal functions run in the caller's context: every `new` and call is made
+///      by the caller (a test contract, or the broadcasting account of a script), which must be
+///      `DeployConfig.deployer`.
+library DeployStaking {
+    uint256 internal constant MAINNET_CHAIN_ID = 1912;
+    /// D4, A4: the mainnet timelock delay is at least 7 days.
+    uint256 internal constant MAINNET_MIN_TIMELOCK_DELAY = 7 days;
+
+    error TimelockDelayTooShort(uint256 delay, uint256 minimum);
+    /// The oracle must be set exactly one way: a committee, or a single address.
+    error InvalidOracleConfig(address oracle, uint256 committeeMembers);
+    error ZeroAddress(string what);
+    /// A post-deploy check failed; `what` names it.
+    error WiringMismatch(string what);
+
+    function deploy(DeployConfig memory cfg) internal returns (Deployment memory d) {
+        _checkConfig(cfg);
+
+        address[] memory multisig = new address[](1);
+        multisig[0] = cfg.proposer;
+        d.timelock = new TimelockController(cfg.timelockDelay, multisig, multisig, cfg.deployer);
+        d.timelock.grantRole(d.timelock.CANCELLER_ROLE(), cfg.guardian);
+        d.timelock.renounceRole(d.timelock.DEFAULT_ADMIN_ROLE(), cfg.deployer);
+
+        d.implementation = address(new StakingPool(cfg.genesisTime, cfg.secondsPerSlot));
+        d.beacon = new UpgradeableBeacon(d.implementation, address(d.timelock));
+        d.registry =
+            new StakingPoolRegistry(address(d.timelock), address(d.beacon), cfg.seedAssets, cfg.defaults, cfg.treasury);
+        d.splitter = d.registry.commissionSplitter();
+        if (cfg.committeeMembers.length > 0) {
+            d.committee = address(
+                new OracleCommittee(address(d.timelock), address(d.registry), cfg.committeeMembers, cfg.committeeQuorum)
+            );
+            d.poolOracle = d.committee;
+        } else {
+            d.poolOracle = cfg.oracle;
+        }
+
+        checkWiring(d, cfg);
+    }
+
+    /// @notice Reverts with WiringMismatch unless every contract points where `cfg` says and
+    ///         the deployer holds no role or ownership anywhere.
+    function checkWiring(Deployment memory d, DeployConfig memory cfg) internal view {
+        address timelock = address(d.timelock);
+        _require(d.timelock.getMinDelay() == cfg.timelockDelay, "timelock delay");
+        _require(d.beacon.owner() == timelock, "beacon owner");
+        _require(d.beacon.implementation() == d.implementation, "beacon implementation");
+        _require(d.registry.owner() == timelock, "registry owner");
+        _require(d.registry.beacon() == address(d.beacon), "registry beacon");
+        _require(d.registry.seedAssets() == cfg.seedAssets, "registry seed");
+        _require(d.splitter == d.registry.commissionSplitter() && d.splitter != address(0), "splitter");
+        _require(ICommissionSplitter(d.splitter).registry() == address(d.registry), "splitter registry");
+        _require(ICommissionSplitter(d.splitter).owner() == timelock, "splitter owner");
+        _require(ICommissionSplitter(d.splitter).treasury() == cfg.treasury, "splitter treasury");
+        if (d.committee != address(0)) {
+            OracleCommittee committee = OracleCommittee(d.committee);
+            _require(committee.registry() == address(d.registry), "committee registry");
+            _require(committee.owner() == timelock, "committee owner");
+            _require(d.poolOracle == d.committee, "pool oracle");
+        } else {
+            _require(d.poolOracle == cfg.oracle && cfg.oracle != address(0), "pool oracle");
+        }
+        _checkTimelockRoles(d.timelock, cfg);
+    }
+
+    function _checkTimelockRoles(TimelockController t, DeployConfig memory cfg) private view {
+        _require(t.hasRole(t.PROPOSER_ROLE(), cfg.proposer), "proposer role");
+        _require(t.hasRole(t.EXECUTOR_ROLE(), cfg.proposer), "executor role");
+        _require(t.hasRole(t.CANCELLER_ROLE(), cfg.guardian), "guardian canceller role");
+        if (cfg.guardian != cfg.proposer) {
+            // spec D4/D17 allow one maintainers Safe for both; a separate guardian only cancels
+            _require(!t.hasRole(t.PROPOSER_ROLE(), cfg.guardian), "guardian must not propose");
+            _require(!t.hasRole(t.EXECUTOR_ROLE(), cfg.guardian), "guardian must not execute");
+        }
+        _require(t.hasRole(t.DEFAULT_ADMIN_ROLE(), address(t)), "timelock self-admin");
+        _require(!_holdsAnyRole(t, cfg.deployer), "deployer holds a timelock role");
+    }
+
+    function _holdsAnyRole(TimelockController t, address account) private view returns (bool) {
+        return t.hasRole(t.DEFAULT_ADMIN_ROLE(), account) || t.hasRole(t.PROPOSER_ROLE(), account)
+            || t.hasRole(t.EXECUTOR_ROLE(), account) || t.hasRole(t.CANCELLER_ROLE(), account);
+    }
+
+    function _checkConfig(DeployConfig memory cfg) private view {
+        if (block.chainid == MAINNET_CHAIN_ID && cfg.timelockDelay < MAINNET_MIN_TIMELOCK_DELAY) {
+            revert TimelockDelayTooShort(cfg.timelockDelay, MAINNET_MIN_TIMELOCK_DELAY);
+        }
+        if (cfg.deployer == address(0)) revert ZeroAddress("deployer");
+        if (cfg.proposer == address(0)) revert ZeroAddress("proposer");
+        if (cfg.guardian == address(0)) revert ZeroAddress("guardian");
+        bool hasCommittee = cfg.committeeMembers.length > 0;
+        if (hasCommittee == (cfg.oracle != address(0))) {
+            revert InvalidOracleConfig(cfg.oracle, cfg.committeeMembers.length);
+        }
+    }
+
+    function _require(bool condition, string memory what) private pure {
+        if (!condition) revert WiringMismatch(what);
+    }
+}

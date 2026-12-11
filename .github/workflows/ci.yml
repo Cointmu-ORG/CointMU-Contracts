@@ -60,13 +60,13 @@ jobs:
       - name: Check contract sizes (EIP-170)
         # Every deployable artifact of src/, the linked libraries included (`forge build --sizes`
         # leaves libraries out), must stay below 24 576 bytes of runtime code. The pool and its
-        # libraries, the registry and the splitter must be present, so the gate cannot pass on an
-        # empty build. Test helpers (such as the pool test harness) are not deployed and are not
-        # checked.
+        # libraries, the registry, the splitter and the oracle committee must be present, so the
+        # gate cannot pass on an empty build. Test helpers (such as the pool test harness) are not
+        # deployed and are not checked.
         run: |
           set -euo pipefail
           shopt -s globstar
-          for required in StakingPool ValidatorLogic ExitLogic ReportChecks StakingPoolRegistry CommissionSplitter; do
+          for required in StakingPool ValidatorLogic ExitLogic ReportChecks WithdrawalQueue StakingPoolRegistry CommissionSplitter OracleCommittee; do
             [[ -f "out/$required.sol/$required.json" ]] || { echo "::error::missing artifact $required"; exit 1; }
           done
           status=0

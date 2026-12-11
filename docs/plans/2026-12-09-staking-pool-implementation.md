@@ -488,6 +488,30 @@ Failure modes the spec implies that are easy to miss. Each one has a named test 
 
 ## PR 3: oracle committee, governance wiring and scenarios (`feat/staking-oracle-governance`)
 
+**Maintainer adjustments (2026-12-11), done as the first commits of PR 3:**
+
+- **Gas.** A report listing all 1 500 keys costs about 31.8M gas in `submitReport` alone (about
+  21 000 per id), above the 2^24 transaction gas cap of Osaka (EIP-7825). Before Task 10:
+  1. **Continuation rule** (`ReportChecks`, no pool code): a report less than one frame
+     (`FRAME_SLOTS` = 7 200) after the last value report, applied or held, must repeat the
+     stored CL figures with `elReceivedWei` = 0, and reverts `ReportIsHeld` while a report is
+     held. This also closes a gap on `main`: two 3 % losses one slot apart applied without a
+     hold. Spec 5.3 states the snapshot rules, the rule and the minimum gap.
+  2. **Per-report id cap** of 300 ids across the four lists (`ValidatorLogic.checkUpdates`,
+     `ReportOutOfBounds("VALIDATOR_COUNT")`). Spec 5.3 says how the oracle splits a batch.
+  `StakingPool` must not grow (it stays 23 837 bytes).
+- **Committee.** Validator ids must be strictly increasing; a malformed report is rejected,
+  never held. Tests: the forwarding vote reverts on a malformed report; unvoted members forward a
+  corrected one for the same `refSlot`; a `refSlot` made unreachable by spent votes recovers at
+  the next slot (spec 5.4). The forwarding vote at the cap is pinned under half of 2^24
+  (`test_forward_gasAt*`, skipped by the coverage job).
+- **Deploy order** changed in PR 2: the registry deploys its own splitter (Task 11 below).
+- **Finalization cap** (amendment before merge): a report finalizes at most
+  `MAX_FINALIZATIONS_PER_REPORT` = 30 requests (new linked library `WithdrawalQueue`); a further
+  `finalizeUpToRequestId` stops at the cap without reverting, and continuations finalize too.
+  The worst forwarding vote (300 ids, 30 finalizations, commission and splitter hook, calldata)
+  is pinned under half of 2^24 (`test_forward_gasAtIdCapAndFinalizationCap`).
+
 ### Task 10: `IOracleCommittee` and `OracleCommittee`
 
 **Files:** create `src/interfaces/IOracleCommittee.sol`, `src/oracle/OracleCommittee.sol`,
@@ -506,6 +530,10 @@ Failure modes the spec implies that are easy to miss. Each one has a named test 
   `ReportForwarded(pool, refSlot, reportHash)`, `MembersSet(members, quorum, membersVersion)`.
 - Errors: `Unauthorized(caller)`, `UnknownPool(pool)`, `AlreadyVoted(member, pool, refSlot)`,
   `InvalidQuorum(quorum, memberCount)`, `InvalidMember(member)`.
+- As built, also: `ZeroAddress()`, `TooManyMembers(count, max)`, `hasVoted(pool, refSlot,
+  member)`, `maxMembers()`; `setMembers(newMembers, newQuorum)`. `reportHash` is
+  `keccak256(abi.encode(report))`, the pool's held-report hash; the tally key adds the pool and
+  `membersVersion`.
 
 - [ ] **Step 1: failing tests:** 3-of-5 forwards on the third matching vote, not the second;
   two different reports for the same slot never mix votes; `AlreadyVoted`; non-member;
@@ -522,15 +550,24 @@ Failure modes the spec implies that are easy to miss. Each one has a named test 
 
 **Interfaces:**
 - Produces: `DeployStaking.deploy(DeployConfig memory) internal returns (Deployment memory)` with
-  `DeployConfig { uint64 genesisTime; uint64 secondsPerSlot; uint256 timelockDelay; address
-  proposer; address guardian; address treasury; address oracle; address[] committeeMembers; uint8
-  committeeQuorum; uint256 seedAssets; PoolDefaults defaults; }` and `Deployment { timelock,
-  implementation, beacon, registry, splitter, committee }` (committee is zero when `oracle` is an
-  EOA, the devnet case of D3). Order: timelock (deployer is temporary admin, grants
-  `CANCELLER_ROLE` to the guardian, then renounces admin), implementation, beacon (owner
-  timelock), registry, splitter. On chain 1912 it reverts when `timelockDelay < 7 days`
-  (`TimelockDelayTooShort(delay, minimum)`, A4); tested with `vm.chainId(1912)` at 7 days − 1 s
-  (reverts) and 7 days (passes).
+  `DeployConfig { address deployer; uint64 genesisTime; uint64 secondsPerSlot; uint256
+  timelockDelay; address proposer; address guardian; address treasury; address oracle; address[]
+  committeeMembers; uint8 committeeQuorum; uint256 seedAssets; PoolDefaults defaults; }` and
+  `Deployment { timelock, implementation, beacon, registry, splitter, committee, poolOracle }`.
+  The oracle is set exactly one way: committee members (then `committee` is deployed and is the
+  pools' oracle) or a single `oracle` address with no members (the devnet case of D3, `committee`
+  zero); anything else reverts `InvalidOracleConfig`. **Order (changed in PR 2):** timelock
+  (`deployer` is the temporary admin, grants `CANCELLER_ROLE` to the guardian, then renounces
+  admin), implementation, beacon (owner timelock), registry (owner timelock; its constructor takes
+  `treasury` and deploys the CommissionSplitter), committee (owner timelock, bound to the
+  registry). `Deployment.splitter` is read from `registry.commissionSplitter()`. After deploying,
+  `checkWiring` asserts beacon owner and implementation, registry owner, beacon and seed, splitter
+  bound to the registry with the timelock as owner and the configured treasury, committee bound to
+  the registry, the timelock's roles (proposer = executor = multisig, guardian = canceller only,
+  self-administered) and that the deployer holds no role; a mismatch reverts `WiringMismatch`.
+  On chain 1912 it reverts when `timelockDelay < 7 days` (`TimelockDelayTooShort(delay,
+  minimum)`, A4); tested with `vm.chainId(1912)` at 7 days − 1 s (reverts) and 7 days (passes).
+  The devnet 1 h delay is PR 4's script.
 
 - [ ] **Step 1: failing tests:**
   - Governance: after deploy, the deployer holds no timelock role; a parameter change through

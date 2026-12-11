@@ -2,7 +2,7 @@
 
 CI runs slither `0.11.6` (pinned with hashes in `.github/slither-requirements.txt`) over `src/`
 with `slither.config.json` and `--fail-low`. Dependencies (`lib/`), tests and scripts are filtered
-out. The pool's own linked libraries (`ValidatorLogic`, `ExitLogic`, `ReportChecks`) are in
+out. The pool's own linked libraries (`ValidatorLogic`, `ExitLogic`, `ReportChecks`, `WithdrawalQueue`) are in
 `src/` and follow the same rules as every other contract.
 
 Every finding is either fixed or listed here. A listed finding of Low severity or higher is
@@ -17,6 +17,12 @@ docs/static-analysis.md)`, and the reason is in this table. No detector is turne
 | `reentrancy-events` | `ExitLogic.requestPartialWithdrawal` | The event is emitted before the EIP-7002 call. |
 | `uninitialized-local` | `ValidatorLogic._checkDisjoint`, `DepositData._toLittleEndian64`, `PoolGovernance.setRole`, `PoolGovernance._validateParameter` | Explicit zero initial values. |
 | `arbitrary-send-eth` (partly) | `PoolWithdrawals._sendValue` | Replaced by `_sendToCaller(amount)`: the only destination is `msg.sender`. Slither still reports it; see below. |
+
+## Fixed (oracle committee, PR 3)
+
+| Detector | Location | Fix |
+|---|---|---|
+| `shadowing-local` | `IOracleCommittee.setMembers(members, quorum)` | Parameters renamed `newMembers`, `newQuorum` (same selector; ABI JSON names only). |
 
 ## Suppressed (Low or higher)
 

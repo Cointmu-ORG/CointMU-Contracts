@@ -42,7 +42,7 @@ CI also runs slither `0.11.6` (see [docs/static-analysis.md](docs/static-analysi
 
 Every pool is a `BeaconProxy` pointing at one `UpgradeableBeacon`. The beacon's owner is the
 governance `TimelockController`. The implementation (`StakingPool`) is deployed once and links
-three external libraries: `ValidatorLogic`, `ExitLogic` and `ReportChecks`.
+four external libraries: `ValidatorLogic`, `ExitLogic`, `ReportChecks` and `WithdrawalQueue`.
 
 - **Where state lives.** All pool state sits in one ERC-7201 namespace,
   `cointmu.storage.StakingPool` (`StakingPoolStorage.Layout`). The libraries have no storage
@@ -63,7 +63,9 @@ three external libraries: `ValidatorLogic`, `ExitLogic` and `ReportChecks`.
      once; pool addresses, and so withdrawal credentials, do not change.
 - **Layout rules.**
   - Only append fields to the end of `Layout`. Never reorder, remove or retype a field: another
-    field's offset would move.
+    field's offset would move. One exception keeps every offset: a small field may go right
+    after the last member of a packed slot when it fits in that slot's unused bytes (as
+    `lastValueRefSlot` does next to `firstHeldRefSlot`); it reads as 0 in pools upgraded to it.
   - `params` (`PoolDefaults`) is the last field on purpose. It may grow at its end only while
     no field follows it. Once a field is appended after it, add new parameters as new fields.
   - Never change `IStakingPool.Validator`. It is an array element, so a different size moves
