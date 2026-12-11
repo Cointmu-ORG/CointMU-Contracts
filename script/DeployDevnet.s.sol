@@ -47,6 +47,9 @@ contract DeployDevnet is Script {
     error ZeroGenesisTime();
     error GenesisTimeInFuture(uint64 genesisTime, uint256 blockTimestamp);
     error GenesisTimeMismatch(uint64 genesisTime, uint64 pinned);
+    /// The chain's block time is not genesisTime + slot × SECONDS_PER_SLOT: the chain runs on
+    /// another genesis time than the input (e.g. the devnet was re-genesised).
+    error ChainClockOffSlotGrid(uint64 genesisTime, uint256 blockTimestamp);
     error WrongSecondsPerSlot(uint64 secondsPerSlot, uint64 expected);
     /// No code at a system contract the pool calls (deposit contract, EIP-7002 requests).
     error MissingSystemContract(address account);
@@ -87,6 +90,10 @@ contract DeployDevnet is Script {
         }
         if (inputs.secondsPerSlot != SECONDS_PER_SLOT) {
             revert WrongSecondsPerSlot(inputs.secondsPerSlot, SECONDS_PER_SLOT);
+        }
+        // The inputs are checked against pinned values only; this ties them to the chain itself.
+        if ((block.timestamp - inputs.genesisTime) % SECONDS_PER_SLOT != 0) {
+            revert ChainClockOffSlotGrid(inputs.genesisTime, block.timestamp);
         }
         if (inputs.multisig == address(0)) revert DeployStaking.ZeroAddress("multisig");
         if (inputs.treasury == address(0)) revert DeployStaking.ZeroAddress("treasury");

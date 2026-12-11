@@ -32,14 +32,23 @@ No pool is created. The first pool goes through the timelock afterwards (see bel
 
 ### Pre-deploy checklist
 
-The script checks the first three itself and reverts with a named error. Check the rest by hand.
+The script reverts with a named error when one of its own checks fails. It compares the
+genesis time and slot time with values pinned in the script, not with the beacon chain, so the
+beacon node must be checked by hand.
 
 - [ ] `cast chain-id --rpc-url http://<devnet-host>:<rpc-port>` prints `19129`
       (else `WrongChain`).
-- [ ] The beacon genesis time is `1796392432` (`MIN_GENESIS_TIME` 1796392372 + `GENESIS_DELAY`
-      60). The script refuses 0 (`ZeroGenesisTime`), a time in the future
-      (`GenesisTimeInFuture`) and any other value (`GenesisTimeMismatch`), and slots other than
-      6 s (`WrongSecondsPerSlot`).
+- [ ] The devnet's beacon genesis time is `1796392432` (`MIN_GENESIS_TIME` 1796392372 +
+      `GENESIS_DELAY` 60). Read it from the beacon node, which the script cannot do:
+      `curl -s http://<beacon-host>:<beacon-port>/eth/v1/beacon/genesis | jq -r .data.genesis_time`
+      must print `1796392432`. If it does not, the devnet was re-genesised: stop, and do not
+      change the pinned value without a new review.
+- [ ] `DEVNET_GENESIS_TIME` is `1796392432` and `DEVNET_SECONDS_PER_SLOT` is `6`. The script
+      refuses 0 (`ZeroGenesisTime`), a time in the future (`GenesisTimeInFuture`), any value
+      but the pinned one (`GenesisTimeMismatch`) and slots other than 6 s
+      (`WrongSecondsPerSlot`). As a partial check against the chain itself, it also refuses a
+      chain whose latest block time is not genesis + a whole number of 6 s slots
+      (`ChainClockOffSlotGrid`); a re-genesised chain can still pass this by chance.
 - [ ] Code exists at the deposit contract `0x00000000219ab540356cBB839Cbe05303d7705Fa` and at
       the EIP-7002 withdrawal request contract `0x00000961Ef480Eb55e80D19ad83579A64c007002`
       (else `MissingSystemContract`).

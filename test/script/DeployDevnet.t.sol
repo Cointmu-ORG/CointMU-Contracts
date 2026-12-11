@@ -94,6 +94,19 @@ contract DeployDevnetTest is SystemContracts {
         _dryRun(inputs);
     }
 
+    /// @dev Every block of the chain has timestamp genesis + slot × 6. A chain whose head is off
+    ///      that grid has another genesis time (e.g. the devnet was re-genesised), whatever the
+    ///      input says.
+    function test_refusesChainClockOffTheSlotGrid() public {
+        vm.warp(vm.getBlockTimestamp() + 1);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                DeployDevnet.ChainClockOffSlotGrid.selector, DEVNET_GENESIS_TIME, vm.getBlockTimestamp()
+            )
+        );
+        _dryRun(_inputs());
+    }
+
     function test_refusesSlotTimeOtherThanSixSeconds() public {
         DevnetInputs memory inputs = _inputs();
         inputs.secondsPerSlot = 12;
