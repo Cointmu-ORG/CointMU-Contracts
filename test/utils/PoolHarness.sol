@@ -2,6 +2,7 @@
 pragma solidity 0.8.39;
 
 import {IStakingPoolRegistry} from "../../src/interfaces/IStakingPoolRegistry.sol";
+import {ReportChecks} from "../../src/pool/ReportChecks.sol";
 import {StakingPool} from "../../src/pool/StakingPool.sol";
 import {ValidatorState} from "../../src/pool/ValidatorState.sol";
 import {PoolDefaults} from "../../src/pool/StakingPoolStorage.sol";
@@ -22,6 +23,15 @@ contract PoolHarness is StakingPool {
         address registry_
     ) external payable {
         _initializePool(params, defaults, owner_, registry_);
+    }
+
+    /// @dev submitReport without the validator-list checks (where the per-report id cap lives):
+    ///      the reference for one unbounded report. Structural checks and bounds still apply.
+    function exposed_submitUncapped(OracleReport calldata report) external {
+        ReportChecks.checkStructure(_layout(), report, _currentSlot());
+        (bool applies, ReportChecks.Assessment memory a) =
+            ReportChecks.applyBounds(_layout(), report, _assess(report), SECONDS_PER_SLOT);
+        if (applies) _applyReport(report, a);
     }
 
     function exposed_storageSlot() external pure returns (bytes32) {

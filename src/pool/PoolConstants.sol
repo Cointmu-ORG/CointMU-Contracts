@@ -72,6 +72,12 @@ library PoolConstants {
     /// genesis 30M). 1 500 keys keep the worst case under half that cap.
     uint256 internal constant MAX_VETTED_KEY_LIMIT = 1500;
 
+    /// Most validator ids one report may list, all four lists together (spec 5.3). One id costs
+    /// about 21 000 gas in a report (status read and write, pubkey read for the event), so
+    /// 1 500 ids (~31.8M) cannot fit the 2^24 transaction gas cap; 300 keep the committee's
+    /// forwarding vote under half of it. Larger batches go into continuations.
+    uint256 internal constant MAX_VALIDATOR_UPDATES_PER_REPORT = 300;
+
     /// Slots in one oracle frame (D13: 225 epochs; 7 200 slots on every chain, whatever the slot
     /// time). A report less than one frame after the last value report must be a continuation
     /// (spec 5.3).
@@ -88,4 +94,5 @@ library PoolConstants {
     bytes32 internal constant CHECK_VALIDATOR_STATUS = keccak256("VALIDATOR_STATUS");
     bytes32 internal constant CHECK_VALIDATOR_ORDER = keccak256("VALIDATOR_ORDER");
     bytes32 internal constant CHECK_SPLIT_CONTINUATION = keccak256("SPLIT_CONTINUATION");
+    bytes32 internal constant CHECK_VALIDATOR_COUNT = keccak256("VALIDATOR_COUNT");
 }

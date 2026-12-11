@@ -274,6 +274,30 @@ reports, and the rise bound, which scales with `refSlot` time, is never measured
 slots. The frame is a constant of the `ReportChecks` library, not an owner parameter; changing
 it is an implementation upgrade.
 
+**At most 300 ids per report.** The four lists together may hold at most
+`MAX_VALIDATOR_UPDATES_PER_REPORT` = 300 ids; more reverts with
+`ReportOutOfBounds(keccak256("VALIDATOR_COUNT"), count, 300)` before any other list check. One id
+costs about 21 000 gas (status read and write, pubkey read for the event), so a report with all
+1 500 keys of a pool at the vetted key ceiling would need about 31.8M gas, above the 2^24
+transaction gas cap of Osaka (EIP-7825). The oracle **must split a larger batch into
+consecutive reports**:
+
+1. The **opening report** is the frame's value report at `refSlot` S, with its full snapshot
+   (5.3 snapshot rules) and the first 300 ids.
+2. Each **continuation** takes the next `refSlot` (S + 1, S + 2, ...; any slot above the last
+   report and not in the future), repeats the opening report's `clBalanceGwei` and
+   `clProcessedDepositsGwei` with `elReceivedWei` = 0, and carries the next 300 ids. All
+   continuations land before S + 7 200.
+3. Each id goes in exactly one report of the batch, in the list it belongs to; each list stays
+   strictly increasing within its report. `finalizeUpToRequestId` may be repeated or raised in
+   continuations.
+4. If the opening report is held, the continuations wait until the hold is resolved (they revert
+   with `ReportIsHeld` meanwhile). Ids that do not fit before S + 7 200 go with the next frame's
+   value report.
+
+Five reports therefore move 1 500 statuses in about 30 s, with the same final state as one
+unbounded report: the value moves once, in the opening report.
+
 `elReceivedWei` is taken at `refSlot`, not at the time of the report transaction, to avoid double
 counting. Suppose a validator's balance `B` is in `clBalance` at `refSlot` and is swept to the
 pool before the report lands. If the pool counted its balance at report time, `B` would be
@@ -909,6 +933,7 @@ keep working.
 | Operator | Raise commission | Takes more of the rewards | Cap, timelock, owner can cancel (9) | Up to the cap |
 | Oracle quorum | Misreport within the bounds, every frame | Slow mispricing | Monitoring, guardian pauses reports, owner replaces the oracle | Up to the bound per frame until noticed; proofs reduce it (D15) |
 | Oracle quorum | Send rapid reports to apply a loss above the bound in pieces, or to clear a hold | Step change in price without a hold | At most one value report per frame; within a frame only continuations, which move no value and revert while a report is held (5.3) | None known |
+| Oracle quorum | Only ever send partial batches: leave some confirmed, invalid, exited or dropped ids out, frame after frame | Confirmed keys wait to be staked (the buffer earns nothing); exited validators still count as `ExitRequested` or `Staked`, so the forced-exit shortfall (7.1) counts their 32 CMU as still coming and forced exits trigger late or pick an exited key (the caller's fee is wasted); dropped exits are not retried | Balances are pool-wide (5.3 snapshot rules), so value stays exact whatever the lists hold; monitors compare each report's lists with the beacon chain; the guardian pauses reports and the owner replaces the oracle | Liveness only, like withholding reports; no CMU is mispriced |
 | Oracle quorum (or a real hold) | A held report blocks continuations | Status updates (confirmations, exits, dropped exits) wait; staking of confirmed keys and the forced-exit count lag | The guardian confirms or rejects at once; otherwise a value report one frame later replaces or confirms the hold (5.3, 5.5) | **Accepted cost:** updates wait up to one frame, or `LOSS_CONFIRM_SLOTS` for a held loss the guardian leaves alone. No value is lost |
 | Oracle quorum | Large fake rise or loss | Step change in price | Held (5.5); the guardian rejects it | A fake loss applies if a second fake report lands `LOSS_CONFIRM_SLOTS` later and the guardian has not acted |
 | Oracle quorum | Confirm a front-run key | 31 CMU staked into a foreign validator | Vetted key limit; credential proofs (D15) | Until v1.1 |

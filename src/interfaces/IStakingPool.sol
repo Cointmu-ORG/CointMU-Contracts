@@ -141,7 +141,9 @@ interface IStakingPool {
         /// Each of the four id lists must be strictly increasing (sorted, no duplicates);
         /// confirmed and invalid share no id, nor do exited and dropped. A report that breaks
         /// this, or names an id whose status forbids the change, reverts as a whole
-        /// (ReportOutOfBounds or UnknownValidator) and is never held (spec 5.3).
+        /// (ReportOutOfBounds or UnknownValidator) and is never held (spec 5.3). The four lists
+        /// together hold at most 300 ids (ReportOutOfBounds "VALIDATOR_COUNT"); a larger batch
+        /// is split into a value report and continuations (spec 5.3).
         uint256[] confirmedValidatorIds;
         /// Predeposited validators with foreign credentials or an invalid deposit.
         uint256[] invalidValidatorIds;
