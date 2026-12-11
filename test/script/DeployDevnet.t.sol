@@ -7,6 +7,8 @@ import {ICommissionSplitter} from "../../src/interfaces/ICommissionSplitter.sol"
 import {IStakingPool} from "../../src/interfaces/IStakingPool.sol";
 import {IStakingPoolRegistry} from "../../src/interfaces/IStakingPoolRegistry.sol";
 import {PoolConstants} from "../../src/pool/PoolConstants.sol";
+import {StakingPool} from "../../src/pool/StakingPool.sol";
+import {PoolDefaults} from "../../src/pool/StakingPoolStorage.sol";
 import {WithdrawalRequestsMock} from "../mocks/WithdrawalRequestsMock.sol";
 import {SystemContracts} from "../utils/SystemContracts.sol";
 
@@ -19,6 +21,8 @@ contract DeployDevnetTest is SystemContracts {
     uint64 internal constant DEVNET_GENESIS_TIME = 1_796_392_432;
     address internal constant WITHDRAWAL_REQUESTS = 0x00000961Ef480Eb55e80D19ad83579A64c007002;
     uint256 internal constant SEED = 1 ether;
+    /// @dev ASCII letters differ from their other case in this bit only.
+    bytes1 internal constant CASE_BIT = 0x20;
 
     // Devnet beacon config (CointMU-Node devnet/chain-config/config.yaml: PRESET_BASE mainnet,
     // SLOT_DURATION_MS 6000, MIN_VALIDATOR_WITHDRAWABILITY_DELAY 256) and the D13 oracle frame.
@@ -186,6 +190,42 @@ contract DeployDevnetTest is SystemContracts {
         assertTrue(d.timelock.hasRole(d.timelock.CANCELLER_ROLE(), multisig), "guardian cancels");
     }
 
+    /// @dev Every devnet pool default, as the deployed registry hands it to a new pool, against
+    ///      the plan: D13 and D2 (devnet 1 h), A10 (vetted key limit 16), A5 (exit timings), with
+    ///      6 s slots and 32-slot epochs (192 s per epoch).
+    function test_dryRun_poolDefaultsMatchPlan() public {
+        Deployment memory d = _dryRun(_inputs());
+        PoolDefaults memory plan = PoolDefaults({
+            commissionTimelock: 3600, // D2/D13 devnet: 1 h
+            forcedExitDelay: 3600, // D13 devnet: 1 h
+            bufferTargetBps: 500, // D13 BUFFER_TARGET_BPS
+            vettedKeyLimit: 16, // A10 devnet
+            maxRewardAprBps: 1500, // D13 MAX_REWARD_APR_BPS
+            maxLossBps: 500, // D13 MAX_LOSS_BPS
+            maxReportGap: 604_800, // D13 MAX_REPORT_GAP: 7 days
+            lossConfirmSlots: 14_400, // A5 LOSS_CONFIRM_SLOTS: 2 frames of 7 200 slots
+            minExitAge: 52_224, // A5 MIN_EXIT_AGE: (256 + 16) epochs × 192 s
+            exitRequestTimeout: 44_160 // A5 EXIT_REQUEST_TIMEOUT: (5 + 225) epochs × 192 s
+        });
+        IStakingPoolRegistry.PoolParams memory params = IStakingPoolRegistry.PoolParams({
+            name: "Devnet pool 1",
+            operator: operator,
+            oracle: d.poolOracle,
+            guardian: multisig,
+            commissionRecipient: d.splitter,
+            commissionBps: 1000,
+            minDeposit: 1 ether
+        });
+        vm.deal(address(d.timelock), SEED);
+
+        vm.expectCall(d.implementation, abi.encodeCall(StakingPool.initialize, (params, plan, address(d.timelock))));
+        vm.prank(address(d.timelock));
+        IStakingPool pool = IStakingPool(d.registry.createPool{value: SEED}(params));
+
+        assertEq(pool.commissionTimelock(), plan.commissionTimelock, "commission timelock on the pool");
+        assertEq(pool.forcedExitDelay(), plan.forcedExitDelay, "forced exit delay on the pool");
+    }
+
     /// @dev The post-deploy steps of docs/deploy-devnet.md: the first pool through the timelock.
     function test_firstPoolThroughTimelockAfterOneHour() public {
         Deployment memory d = _dryRun(_inputs());
@@ -224,13 +264,17 @@ contract DeployDevnetTest is SystemContracts {
     }
 
     /// @dev The real entry point: inputs from the environment, sent through a broadcast. The only
-    ///      test here that sets environment variables, so parallel tests never race on them.
+    ///      test here that sets the DEVNET_* variables `run` reads, so parallel tests never race
+    ///      on them. Each address variable is first set with one wrong-case character.
     function test_run_readsInputsFromEnvironment() public {
         vm.setEnv("DEVNET_GENESIS_TIME", vm.toString(uint256(DEVNET_GENESIS_TIME)));
         vm.setEnv("DEVNET_SECONDS_PER_SLOT", "6");
         vm.setEnv("DEVNET_MULTISIG", vm.toString(multisig));
         vm.setEnv("DEVNET_TREASURY", vm.toString(treasury));
         vm.setEnv("DEVNET_ORACLE", vm.toString(oracle));
+        _expectRunRefusesWrongCase("DEVNET_MULTISIG", multisig);
+        _expectRunRefusesWrongCase("DEVNET_TREASURY", treasury);
+        _expectRunRefusesWrongCase("DEVNET_ORACLE", oracle);
 
         Deployment memory d = script.run();
 
@@ -238,6 +282,67 @@ contract DeployDevnetTest is SystemContracts {
         assertEq(ICommissionSplitter(d.splitter).treasury(), treasury, "treasury from the environment");
         assertTrue(d.timelock.hasRole(d.timelock.PROPOSER_ROLE(), multisig), "multisig from the environment");
         assertEq(d.timelock.getMinDelay(), 1 hours);
+    }
+
+    /// @dev Sets `name` to `account` with one letter's case flipped, expects `run` to refuse it
+    ///      by name, then restores the checksummed value.
+    function _expectRunRefusesWrongCase(string memory name, address account) internal {
+        vm.setEnv(name, _flipFirstLetterCase(vm.toString(account)));
+        vm.expectRevert(abi.encodeWithSelector(DeployDevnet.InvalidAddressChecksum.selector, name));
+        script.run();
+        vm.setEnv(name, vm.toString(account));
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // EIP-55 checksum of environment addresses (each test uses its own variable names)
+    // ---------------------------------------------------------------------------------------
+
+    function test_envChecksummedAddress_acceptsChecksummed() public {
+        vm.setEnv("DEVNET_TEST_CHECKSUMMED", vm.toString(multisig));
+        assertEq(script.envChecksummedAddress("DEVNET_TEST_CHECKSUMMED"), multisig);
+    }
+
+    function test_envChecksummedAddress_refusesOneWrongCaseCharacter() public {
+        string memory checksummed = vm.toString(multisig);
+        string memory wrongCase = _flipFirstLetterCase(checksummed);
+        assertEq(vm.toLowercase(wrongCase), vm.toLowercase(checksummed), "same address");
+        vm.setEnv("DEVNET_TEST_ONE_WRONG_CASE", wrongCase);
+        vm.expectRevert(
+            abi.encodeWithSelector(DeployDevnet.InvalidAddressChecksum.selector, "DEVNET_TEST_ONE_WRONG_CASE")
+        );
+        script.envChecksummedAddress("DEVNET_TEST_ONE_WRONG_CASE");
+    }
+
+    /// @dev docs/deploy-devnet.md accepts no all-lowercase or all-uppercase address: neither
+    ///      form carries a checksum.
+    function test_envChecksummedAddress_refusesAllLowerAndAllUpperCase() public {
+        string memory checksummed = vm.toString(multisig);
+        string memory lower = vm.toLowercase(checksummed);
+        bytes memory upper = bytes(vm.toUppercase(checksummed));
+        upper[1] = "x"; // keep the 0x prefix
+        assertNotEq(lower, checksummed, "the checksum has upper-case letters");
+        assertNotEq(string(upper), checksummed, "the checksum has lower-case letters");
+
+        vm.setEnv("DEVNET_TEST_ALL_LOWER", lower);
+        vm.expectRevert(abi.encodeWithSelector(DeployDevnet.InvalidAddressChecksum.selector, "DEVNET_TEST_ALL_LOWER"));
+        script.envChecksummedAddress("DEVNET_TEST_ALL_LOWER");
+
+        vm.setEnv("DEVNET_TEST_ALL_UPPER", string(upper));
+        vm.expectRevert(abi.encodeWithSelector(DeployDevnet.InvalidAddressChecksum.selector, "DEVNET_TEST_ALL_UPPER"));
+        script.envChecksummedAddress("DEVNET_TEST_ALL_UPPER");
+    }
+
+    /// @dev Flips the case of the first hex letter after the 0x prefix.
+    function _flipFirstLetterCase(string memory hexAddress) internal pure returns (string memory) {
+        bytes memory b = bytes(hexAddress);
+        for (uint256 i = 2; i < b.length; ++i) {
+            bool isLetter = (b[i] >= "a" && b[i] <= "f") || (b[i] >= "A" && b[i] <= "F");
+            if (isLetter) {
+                b[i] = b[i] ^ CASE_BIT;
+                return string(b);
+            }
+        }
+        revert("no hex letter to flip");
     }
 
     // ---------------------------------------------------------------------------------------

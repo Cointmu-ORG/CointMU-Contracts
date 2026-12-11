@@ -31,6 +31,11 @@ No pool is created. The first pool goes through the timelock afterwards (see bel
     multisig address, a 2-of-3 Safe (D4), and refuse an EOA;
   - the team treasury (the splitter's first treasury, D9);
   - the devnet oracle EOA (D3).
+
+  Write each address in its EIP-55 checksummed form, as `cast to-check-sum-address <address>`
+  prints it. The script refuses a mixed-case address whose checksum does not match, and it also
+  refuses an all-lowercase or all-uppercase address, since neither form carries a checksum
+  (`InvalidAddressChecksum(variable)`, naming the environment variable).
 - The devnet's RPC endpoint (written `<devnet-host>` below; never commit the real address).
 
 ### Pre-deploy checklist
@@ -71,7 +76,7 @@ beacon node must be checked by hand.
 
 ## The command
 
-Set the inputs (no secrets among them):
+Set the inputs (no secrets among them; the three addresses EIP-55 checksummed, see Prerequisites):
 
 ```bash
 export DEVNET_GENESIS_TIME=1796392432

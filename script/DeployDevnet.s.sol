@@ -54,6 +54,8 @@ contract DeployDevnet is Script {
     error WrongSecondsPerSlot(uint64 secondsPerSlot, uint64 expected);
     /// No code at a system contract the pool calls (deposit contract, EIP-7002 requests).
     error MissingSystemContract(address account);
+    /// The environment variable `variable` holds an address not in its EIP-55 checksummed form.
+    error InvalidAddressChecksum(string variable);
 
     /// @notice Entry point of `forge script`: reads the inputs, then deploys from the broadcasting
     ///         account.
@@ -61,15 +63,26 @@ contract DeployDevnet is Script {
         DevnetInputs memory inputs = DevnetInputs({
             genesisTime: SafeCast.toUint64(vm.envUint("DEVNET_GENESIS_TIME")),
             secondsPerSlot: SafeCast.toUint64(vm.envUint("DEVNET_SECONDS_PER_SLOT")),
-            multisig: vm.envAddress("DEVNET_MULTISIG"),
-            treasury: vm.envAddress("DEVNET_TREASURY"),
-            oracle: vm.envAddress("DEVNET_ORACLE")
+            multisig: envChecksummedAddress("DEVNET_MULTISIG"),
+            treasury: envChecksummedAddress("DEVNET_TREASURY"),
+            oracle: envChecksummedAddress("DEVNET_ORACLE")
         });
         vm.startBroadcast();
         (, address deployer,) = vm.readCallers();
         Deployment memory d = deploy(inputs, deployer);
         vm.stopBroadcast();
         return d;
+    }
+
+    /// @notice Reads the address in environment variable `name` and requires its EIP-55
+    ///         checksummed form: `vm.envAddress` alone ignores the case, so one mistyped
+    ///         character could name another account. All-lowercase and all-uppercase carry no
+    ///         checksum and are refused too (docs/deploy-devnet.md).
+    function envChecksummedAddress(string memory name) public view returns (address account) {
+        account = vm.envAddress(name);
+        if (keccak256(bytes(vm.envString(name))) != keccak256(bytes(vm.toString(account)))) {
+            revert InvalidAddressChecksum(name);
+        }
     }
 
     /// @notice Checks the chain, the inputs and the system contracts, then deploys through
