@@ -249,7 +249,7 @@ contract OracleCommitteeTest is CommitteeFixture {
         IStakingPool.OracleReport memory bad = _malformed();
         _votes(0, 2, bad);
         vm.prank(members[2]);
-        vm.expectRevert();
+        vm.expectRevert(abi.encodeWithSelector(IStakingPool.ReportOutOfBounds.selector, VALIDATOR_ORDER, 0, 1));
         committee.submitReport(address(pool), bad);
 
         IStakingPool.OracleReport memory good = _corrected(bad);

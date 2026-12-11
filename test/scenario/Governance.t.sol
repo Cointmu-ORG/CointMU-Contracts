@@ -49,12 +49,18 @@ contract GovernanceScenarioTest is ScenarioBase {
 
         vm.warp(block.timestamp + TIMELOCK_DELAY);
         vm.prank(proposer);
-        vm.expectRevert();
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                TimelockController.TimelockUnexpectedOperationState.selector,
+                id,
+                bytes32(1 << uint8(TimelockController.OperationState.Ready))
+            )
+        );
         d.timelock.execute(address(pool), 0, data, bytes32(0), bytes32(salt));
         assertEq(pool.minDeposit(), 1 ether);
     }
 
-    function test_guardianCannotProposeOrExecute() public {
+    function test_guardianCannotPropose() public {
         bytes memory data = _setMinDeposit(2 ether);
         vm.startPrank(guardian);
         vm.expectRevert(

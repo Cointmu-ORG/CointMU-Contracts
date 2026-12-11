@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.39;
 
+import {TimelockController} from "@openzeppelin/contracts/governance/TimelockController.sol";
 import {IOracleCommittee} from "../../src/interfaces/IOracleCommittee.sol";
 import {IStakingPool} from "../../src/interfaces/IStakingPool.sol";
 import {ScenarioBase} from "./Base.t.sol";
@@ -52,10 +53,16 @@ contract OracleOfflineScenarioTest is ScenarioBase {
     function test_offline_ownerReplacesTheOracleAfterTheDelay() public {
         address replacement = makeAddr("replacementOracle");
         bytes memory data = abi.encodeCall(IStakingPool.setRole, (ROLE_ORACLE, replacement));
-        _schedule(address(pool), 0, data);
+        bytes32 id = _schedule(address(pool), 0, data);
         vm.warp(block.timestamp + TIMELOCK_DELAY - 1);
         vm.prank(proposer);
-        vm.expectRevert();
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                TimelockController.TimelockUnexpectedOperationState.selector,
+                id,
+                bytes32(1 << uint8(TimelockController.OperationState.Ready))
+            )
+        );
         d.timelock.execute(address(pool), 0, data, bytes32(0), bytes32(salt));
         vm.warp(block.timestamp + 1);
         _execute(address(pool), 0, data);
