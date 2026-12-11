@@ -66,7 +66,7 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s globstar
-          for required in StakingPool ValidatorLogic ExitLogic ReportChecks StakingPoolRegistry CommissionSplitter OracleCommittee; do
+          for required in StakingPool ValidatorLogic ExitLogic ReportChecks WithdrawalQueue StakingPoolRegistry CommissionSplitter OracleCommittee; do
             [[ -f "out/$required.sol/$required.json" ]] || { echo "::error::missing artifact $required"; exit 1; }
           done
           status=0

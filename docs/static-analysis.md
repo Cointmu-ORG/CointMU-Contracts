@@ -2,7 +2,7 @@
 
 CI runs slither `0.11.6` (pinned with hashes in `.github/slither-requirements.txt`) over `src/`
 with `slither.config.json` and `--fail-low`. Dependencies (`lib/`), tests and scripts are filtered
-out. The pool's own linked libraries (`ValidatorLogic`, `ExitLogic`, `ReportChecks`) are in
+out. The pool's own linked libraries (`ValidatorLogic`, `ExitLogic`, `ReportChecks`, `WithdrawalQueue`) are in
 `src/` and follow the same rules as every other contract.
 
 Every finding is either fixed or listed here. A listed finding of Low severity or higher is

@@ -5,6 +5,7 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IStakingPool} from "../interfaces/IStakingPool.sol";
 import {PoolConstants} from "./PoolConstants.sol";
 import {PoolShares} from "./PoolShares.sol";
+import {WithdrawalQueue} from "./WithdrawalQueue.sol";
 
 /// @title PoolWithdrawals
 /// @notice Withdrawal queue (spec 6): request, FIFO finalization in reports, claim. A ticket's
@@ -95,27 +96,10 @@ abstract contract PoolWithdrawals is PoolShares {
         return _layout().nextRequestId;
     }
 
-    /// @dev Finalizes pending requests in id order up to `upToId` while the buffer covers each
-    ///      one. Burning shares worth at least the reserved assets never lowers the share price.
+    /// @dev Finalizes pending requests in id order up to `upToId`, at most
+    ///      MAX_FINALIZATIONS_PER_REPORT per call (WithdrawalQueue).
     function _finalizeUpTo(uint256 upToId) internal {
-        Layout storage l = _layout();
-        uint256 last = Math.min(upToId, l.nextRequestId - 1);
-        for (uint256 id = l.lastFinalizedRequestId + 1; id <= last; ++id) {
-            WithdrawalRequest storage r = l.requests[id];
-            uint256 assets = Math.min(r.maxAssets, _toAssets(r.shares));
-            if (_bufferedAssets() < assets) break;
-
-            l.escrowedShares[r.owner] -= r.shares;
-            l.totalShares -= r.shares;
-            l.reservedAssets += assets;
-            l.pendingWithdrawalAssets -= r.maxAssets;
-            r.status = WithdrawalStatus.Finalized;
-            r.assets = assets;
-            r.finalizedAt = uint64(block.timestamp);
-            l.lastFinalizedRequestId = id;
-            l.lastFinalizedCumulativeMaxAssets = r.cumulativeMaxAssets;
-            emit WithdrawalFinalized(id, r.owner, assets);
-        }
+        WithdrawalQueue.finalizeUpTo(_layout(), upToId, _totalAssets());
     }
 
     /// @dev Sends CMU to the caller (a claimant or a fee payer's refund); a failed call reverts

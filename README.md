@@ -42,7 +42,7 @@ CI also runs slither `0.11.6` (see [docs/static-analysis.md](docs/static-analysi
 
 Every pool is a `BeaconProxy` pointing at one `UpgradeableBeacon`. The beacon's owner is the
 governance `TimelockController`. The implementation (`StakingPool`) is deployed once and links
-three external libraries: `ValidatorLogic`, `ExitLogic` and `ReportChecks`.
+four external libraries: `ValidatorLogic`, `ExitLogic`, `ReportChecks` and `WithdrawalQueue`.
 
 - **Where state lives.** All pool state sits in one ERC-7201 namespace,
   `cointmu.storage.StakingPool` (`StakingPoolStorage.Layout`). The libraries have no storage

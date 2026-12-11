@@ -231,7 +231,7 @@ Value moves between the terms without changing the total:
 | `invalidValidatorIds` | Pre-deposited keys with foreign credentials or an invalid deposit |
 | `exitedValidatorIds` | Validators whose full balance has been swept to the pool |
 | `droppedExitValidatorIds` | `ExitRequested` validators still active `EXIT_REQUEST_TIMEOUT` after the request: the beacon chain dropped it (7.1) |
-| `finalizeUpToRequestId` | Finalize tickets up to this id, liquidity permitting |
+| `finalizeUpToRequestId` | Finalize tickets up to this id, liquidity permitting, at most 30 per report |
 
 **Validator id lists.** Each of the four id lists must be strictly increasing (sorted, no
 duplicates). `confirmedValidatorIds` and `invalidValidatorIds` share no id, and neither do
@@ -296,13 +296,24 @@ consecutive reports**:
    continuations land before S + 7 200.
 3. Each id goes in exactly one report of the batch, in the list it belongs to; each list stays
    strictly increasing within its report. `finalizeUpToRequestId` may be repeated or raised in
-   continuations.
+   continuations; each report finalizes at most 30 requests (below).
 4. If the opening report is held, the continuations wait until the hold is resolved (they revert
    with `ReportIsHeld` meanwhile). Ids that do not fit before S + 7 200 go with the next frame's
    value report.
 
 Five reports therefore move 1 500 statuses in about 30 s, with the same final state as one
 unbounded report: the value moves once, in the opening report.
+
+**At most 30 finalizations per report.** One report finalizes at most
+`MAX_FINALIZATIONS_PER_REPORT` = 30 withdrawal requests, in id order, from
+`lastFinalizedRequestId` + 1. A `finalizeUpToRequestId` further than that stops at the cap; it
+does not revert, so a long queue never stops a report from landing. One finalization costs about
+50 000 gas (the request's slots, the owner's escrow, the event), so the worst forwarding vote (300
+ids, 30 finalizations, a commission mint and the splitter hook, calldata included) costs about
+8.12M gas, under half of 2^24. **Ruling:** continuations finalize too, at the price the opening
+report set, so the oracle drains a longer queue with more continuations in the same frame; the
+rest go with later reports. The cap is a constant of the `WithdrawalQueue` library, not an owner
+parameter.
 
 `elReceivedWei` is taken at `refSlot`, not at the time of the report transaction, to avoid double
 counting. Suppose a validator's balance `B` is in `clBalance` at `refSlot` and is swept to the
@@ -951,6 +962,7 @@ keep working.
 | Operator | Raise commission | Takes more of the rewards | Cap, timelock, owner can cancel (9) | Up to the cap |
 | Oracle quorum | Misreport within the bounds, every frame | Slow mispricing | Monitoring, guardian pauses reports, owner replaces the oracle | Up to the bound per frame until noticed; proofs reduce it (D15) |
 | Oracle quorum | Send rapid reports to apply a loss above the bound in pieces, or to clear a hold | Step change in price without a hold | At most one value report per frame; within a frame only continuations, which move no value and revert while a report is held (5.3) | None known |
+| Anyone | Withdrawal-request spam: split a deposit into thousands of tiny requests (each worth at least 1 wei) ahead of honest ones | Honest tickets behind the spam wait longer for finalization; the oracle pays for more continuations | A report finalizes at most 30 requests (5.3), so its gas stays bounded and every report lands; the spammer pays a new ticket's storage and a deposit per request, and its shares stay escrowed until it claims; FIFO keeps the order fair | Delay only: about one continuation (3 committee votes) per 30 spam requests; no CMU is mispriced |
 | Oracle quorum | Only ever send partial batches: leave some confirmed, invalid, exited or dropped ids out, frame after frame | Confirmed keys wait to be staked (the buffer earns nothing); exited validators still count as `ExitRequested` or `Staked`, so the forced-exit shortfall (7.1) counts their 32 CMU as still coming and forced exits trigger late or pick an exited key (the caller's fee is wasted); dropped exits are not retried | Balances are pool-wide (5.3 snapshot rules), so value stays exact whatever the lists hold; monitors compare each report's lists with the beacon chain; the guardian pauses reports and the owner replaces the oracle | Liveness only, like withholding reports; no CMU is mispriced |
 | Oracle quorum (or a real hold) | A held report blocks continuations | Status updates (confirmations, exits, dropped exits) wait; staking of confirmed keys and the forced-exit count lag | The guardian confirms or rejects at once; otherwise a value report one frame later replaces or confirms the hold (5.3, 5.5) | **Accepted cost:** updates wait up to one frame, or `LOSS_CONFIRM_SLOTS` for a held loss the guardian leaves alone. No value is lost |
 | Oracle quorum | Large fake rise or loss | Step change in price | Held (5.5); the guardian rejects it | A fake loss applies if a second fake report lands `LOSS_CONFIRM_SLOTS` later and the guardian has not acted |

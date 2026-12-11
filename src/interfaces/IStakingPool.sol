@@ -152,7 +152,8 @@ interface IStakingPool {
         /// ExitRequested validators still active `EXIT_REQUEST_TIMEOUT` after the request: the
         /// beacon chain dropped it. They return to Staked so they can be picked again.
         uint256[] droppedExitValidatorIds;
-        /// Finalize pending requests up to and including this id (0 = finalize none).
+        /// Finalize pending requests up to and including this id (0 = finalize none), at most 30
+        /// per report (MAX_FINALIZATIONS_PER_REPORT); the rest wait for a later report.
         uint256 finalizeUpToRequestId;
     }
 
@@ -436,7 +437,7 @@ interface IStakingPool {
 
     /// @notice Applies a report: updates accounting, mints commission, records validator status
     ///         changes and finalizes withdrawal requests up to `finalizeUpToRequestId` while
-    ///         liquidity allows.
+    ///         liquidity allows, at most 30 per report.
     ///         A report whose net change breaks the rise bound first defers part of
     ///         `elReceivedWei`; if it still breaks the rise bound, or breaks the loss bound, it is
     ///         held instead (ReportHeld). A held loss is applied when a later report, at least

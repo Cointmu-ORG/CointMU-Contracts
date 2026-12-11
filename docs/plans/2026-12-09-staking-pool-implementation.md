@@ -506,6 +506,11 @@ Failure modes the spec implies that are easy to miss. Each one has a named test 
   the next slot (spec 5.4). The forwarding vote at the cap is pinned under half of 2^24
   (`test_forward_gasAt*`, skipped by the coverage job).
 - **Deploy order** changed in PR 2: the registry deploys its own splitter (Task 11 below).
+- **Finalization cap** (amendment before merge): a report finalizes at most
+  `MAX_FINALIZATIONS_PER_REPORT` = 30 requests (new linked library `WithdrawalQueue`); a further
+  `finalizeUpToRequestId` stops at the cap without reverting, and continuations finalize too.
+  The worst forwarding vote (300 ids, 30 finalizations, commission and splitter hook, calldata)
+  is pinned under half of 2^24 (`test_forward_gasAtIdCapAndFinalizationCap`).
 
 ### Task 10: `IOracleCommittee` and `OracleCommittee`
 
