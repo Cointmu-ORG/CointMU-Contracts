@@ -22,6 +22,7 @@ struct DeployConfig {
     /// The 2-of-3 maintainers multisig: the timelock's proposer and executor (D4).
     address proposer;
     /// The 2-of-3 maintainers multisig: the timelock's canceller and every pool's guardian (D17).
+    /// May equal `proposer` (D4); a different guardian must hold no other timelock role.
     address guardian;
     /// The team treasury: the splitter's first treasury (D9).
     address treasury;
@@ -121,8 +122,11 @@ library DeployStaking {
         _require(t.hasRole(t.PROPOSER_ROLE(), cfg.proposer), "proposer role");
         _require(t.hasRole(t.EXECUTOR_ROLE(), cfg.proposer), "executor role");
         _require(t.hasRole(t.CANCELLER_ROLE(), cfg.guardian), "guardian canceller role");
-        _require(!t.hasRole(t.PROPOSER_ROLE(), cfg.guardian), "guardian must not propose");
-        _require(!t.hasRole(t.EXECUTOR_ROLE(), cfg.guardian), "guardian must not execute");
+        if (cfg.guardian != cfg.proposer) {
+            // spec D4/D17 allow one maintainers Safe for both; a separate guardian only cancels
+            _require(!t.hasRole(t.PROPOSER_ROLE(), cfg.guardian), "guardian must not propose");
+            _require(!t.hasRole(t.EXECUTOR_ROLE(), cfg.guardian), "guardian must not execute");
+        }
         _require(t.hasRole(t.DEFAULT_ADMIN_ROLE(), address(t)), "timelock self-admin");
         _require(!_holdsAnyRole(t, cfg.deployer), "deployer holds a timelock role");
     }

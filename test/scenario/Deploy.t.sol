@@ -77,6 +77,27 @@ contract DeployTest is ScenarioBase {
         this.deployExternal(cfg);
     }
 
+    /// @dev Spec D4/D17: proposer, executor and guardian may all be the one maintainers Safe.
+    function test_guardianMayBeTheProposerSafe() public {
+        DeployConfig memory cfg = _deployer();
+        cfg.guardian = cfg.proposer;
+        Deployment memory sameSafe = this.deployExternal(cfg);
+        assertTrue(sameSafe.timelock.hasRole(sameSafe.timelock.CANCELLER_ROLE(), cfg.proposer));
+    }
+
+    function test_checkWiring_catchesGuardianThatProposes() public {
+        DeployConfig memory cfg = _config();
+        cfg.guardian = makeAddr("otherGuardian");
+        bytes32 canceller = d.timelock.CANCELLER_ROLE();
+        bytes32 proposerRole = d.timelock.PROPOSER_ROLE();
+        vm.startPrank(address(d.timelock));
+        d.timelock.grantRole(canceller, cfg.guardian);
+        d.timelock.grantRole(proposerRole, cfg.guardian);
+        vm.stopPrank();
+        vm.expectRevert(abi.encodeWithSelector(DeployStaking.WiringMismatch.selector, "guardian must not propose"));
+        this.checkWiringExternal(d, cfg);
+    }
+
     function test_mainnet_timelockDelayBelowSevenDaysReverts() public {
         vm.chainId(MAINNET);
         DeployConfig memory cfg = _deployer();
