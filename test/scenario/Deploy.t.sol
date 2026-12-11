@@ -139,6 +139,29 @@ contract DeployTest is ScenarioBase {
         this.checkWiringExternal(d, cfg);
     }
 
+    function test_checkWiring_catchesCommitteeQuorumMismatch() public {
+        DeployConfig memory cfg = _config();
+        cfg.committeeQuorum = QUORUM + 1;
+        vm.expectRevert(abi.encodeWithSelector(DeployStaking.WiringMismatch.selector, "committee quorum"));
+        this.checkWiringExternal(d, cfg);
+    }
+
+    function test_checkWiring_catchesCommitteeMembersMismatch() public {
+        DeployConfig memory cfg = _config();
+        cfg.committeeMembers[4] = alice;
+        vm.expectRevert(abi.encodeWithSelector(DeployStaking.WiringMismatch.selector, "committee members"));
+        this.checkWiringExternal(d, cfg);
+
+        cfg = _config();
+        address[] memory fewer = new address[](4);
+        for (uint256 i; i < fewer.length; ++i) {
+            fewer[i] = members[i];
+        }
+        cfg.committeeMembers = fewer;
+        vm.expectRevert(abi.encodeWithSelector(DeployStaking.WiringMismatch.selector, "committee members"));
+        this.checkWiringExternal(d, cfg);
+    }
+
     function test_checkWiring_catchesDeployerRole() public {
         DeployConfig memory cfg = _config();
         cfg.deployer = proposer; // an account that holds timelock roles

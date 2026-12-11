@@ -111,6 +111,11 @@ library DeployStaking {
             OracleCommittee committee = OracleCommittee(d.committee);
             _require(committee.registry() == address(d.registry), "committee registry");
             _require(committee.owner() == timelock, "committee owner");
+            _require(committee.quorum() == cfg.committeeQuorum, "committee quorum");
+            _require(
+                keccak256(abi.encode(committee.members())) == keccak256(abi.encode(cfg.committeeMembers)),
+                "committee members"
+            );
             _require(d.poolOracle == d.committee, "pool oracle");
         } else {
             _require(d.poolOracle == cfg.oracle && cfg.oracle != address(0), "pool oracle");
