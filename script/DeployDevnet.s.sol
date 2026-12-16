@@ -31,9 +31,9 @@ struct DevnetInputs {
 ///      key comes from `forge script --account <keystore name>`, never from a file in the repo.
 contract DeployDevnet is Script {
     uint256 public constant DEVNET_CHAIN_ID = 19_129;
-    /// The devnet's beacon genesis time (MIN_GENESIS_TIME 1796392372 + GENESIS_DELAY 60). A pool
-    /// built with another clock would compute every slot wrong.
-    uint64 public constant DEVNET_GENESIS_TIME = 1_796_392_432;
+    /// The devnet's beacon genesis time (MIN_GENESIS_TIME 1797407788 + GENESIS_DELAY 60), since the
+    /// 2026-12-16 re-genesis. A pool built with another clock would compute every slot wrong.
+    uint64 public constant DEVNET_GENESIS_TIME = 1_797_407_848;
     uint64 public constant SECONDS_PER_SLOT = 6;
     /// A4: one hour on the devnet.
     uint256 public constant TIMELOCK_DELAY = 1 hours;

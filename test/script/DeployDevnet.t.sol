@@ -17,8 +17,8 @@ import {SystemContracts} from "../utils/SystemContracts.sol";
 contract DeployDevnetTest is SystemContracts {
     uint256 internal constant DEVNET_CHAIN_ID = 19_129;
     uint256 internal constant MAINNET_CHAIN_ID = 1912;
-    /// @dev The devnet's beacon genesis time: MIN_GENESIS_TIME 1796392372 + GENESIS_DELAY 60.
-    uint64 internal constant DEVNET_GENESIS_TIME = 1_796_392_432;
+    /// @dev The devnet's beacon genesis time: MIN_GENESIS_TIME 1797407788 + GENESIS_DELAY 60.
+    uint64 internal constant DEVNET_GENESIS_TIME = 1_797_407_848;
     address internal constant WITHDRAWAL_REQUESTS = 0x00000961Ef480Eb55e80D19ad83579A64c007002;
     uint256 internal constant SEED = 1 ether;
     /// @dev ASCII letters differ from their other case in this bit only.

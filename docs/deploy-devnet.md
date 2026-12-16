@@ -46,12 +46,13 @@ beacon node must be checked by hand.
 
 - [ ] `cast chain-id --rpc-url http://<devnet-host>:<rpc-port>` prints `19129`
       (else `WrongChain`).
-- [ ] The devnet's beacon genesis time is `1796392432` (`MIN_GENESIS_TIME` 1796392372 +
-      `GENESIS_DELAY` 60). Read it from the beacon node, which the script cannot do:
+- [ ] The devnet's beacon genesis time is `1797407848` (`MIN_GENESIS_TIME` 1797407788 +
+      `GENESIS_DELAY` 60; re-genesis of 2026-12-16). Read it from the beacon node, which the
+      script cannot do:
       `curl -s http://<beacon-host>:<beacon-port>/eth/v1/beacon/genesis | jq -r .data.genesis_time`
-      must print `1796392432`. If it does not, the devnet was re-genesised: stop, and do not
+      must print `1797407848`. If it does not, the devnet was re-genesised: stop, and do not
       change the pinned value without a new review.
-- [ ] `DEVNET_GENESIS_TIME` is `1796392432` and `DEVNET_SECONDS_PER_SLOT` is `6`. The script
+- [ ] `DEVNET_GENESIS_TIME` is `1797407848` and `DEVNET_SECONDS_PER_SLOT` is `6`. The script
       refuses 0 (`ZeroGenesisTime`), a time in the future (`GenesisTimeInFuture`), any value
       but the pinned one (`GenesisTimeMismatch`) and slots other than 6 s
       (`WrongSecondsPerSlot`). As a partial check against the chain itself, it also refuses a
@@ -79,7 +80,7 @@ beacon node must be checked by hand.
 Set the inputs (no secrets among them; the three addresses EIP-55 checksummed, see Prerequisites):
 
 ```bash
-export DEVNET_GENESIS_TIME=1796392432
+export DEVNET_GENESIS_TIME=1797407848
 export DEVNET_SECONDS_PER_SLOT=6
 export DEVNET_MULTISIG=<maintainers multisig address>
 export DEVNET_TREASURY=<treasury address>
