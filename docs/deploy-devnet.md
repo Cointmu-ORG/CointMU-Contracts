@@ -10,7 +10,8 @@
    canceller (the guardian, D17). The deployer is admin only for the two calls that grant the
    canceller role and renounce the admin role.
 2. The `StakingPool` implementation (genesis time and 6 s slots are immutables) and its linked
-   libraries (`ValidatorLogic`, `ExitLogic`, `ReportChecks`, `WithdrawalQueue`).
+   libraries (`ValidatorLogic`, `ExitLogic`, `ReportChecks`, `WithdrawalQueue`,
+   `ParameterLogic`).
 3. `UpgradeableBeacon`, owned by the timelock.
 4. `StakingPoolRegistry`, owned by the timelock, seed 1 CMU. Its constructor deploys the
    `CommissionSplitter` (`registry.commissionSplitter()`), bound to the registry.

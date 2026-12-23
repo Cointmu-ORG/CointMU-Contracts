@@ -3,6 +3,7 @@ pragma solidity 0.8.39;
 
 import {Initializable} from "@openzeppelin/contracts/proxy/utils/Initializable.sol";
 import {IStakingPoolRegistry} from "../interfaces/IStakingPoolRegistry.sol";
+import {ParameterLogic} from "./ParameterLogic.sol";
 import {PoolConstants} from "./PoolConstants.sol";
 import {PoolViews} from "./PoolViews.sol";
 import {PoolDefaults, StakingPoolStorage} from "./StakingPoolStorage.sol";
@@ -12,8 +13,8 @@ import {PoolDefaults, StakingPoolStorage} from "./StakingPoolStorage.sol";
 ///         implementation behind an UpgradeableBeacon; each pool is a BeaconProxy created and
 ///         seeded by the registry.
 /// @dev UNAUDITED. All state lives in the ERC-7201 namespace of StakingPoolStorage. The linked
-///      libraries ValidatorLogic, ExitLogic and ReportChecks hold no state and run by DELEGATECALL on that
-///      namespace; see "Upgrades" in README.md for upgrades with new library versions.
+///      libraries ValidatorLogic, ExitLogic, ReportChecks, WithdrawalQueue and ParameterLogic hold no
+///      state and run by DELEGATECALL on that namespace; see "Upgrades" in README.md for upgrades with new library versions.
 contract StakingPool is PoolViews, Initializable {
     /// @param genesisTime Beacon chain genesis time, in seconds.
     /// @param secondsPerSlot Beacon slot length, in seconds.
@@ -39,8 +40,7 @@ contract StakingPool is PoolViews, Initializable {
         if (params.commissionBps > PoolConstants.MAX_COMMISSION_BPS) {
             revert CommissionAboveCap(params.commissionBps, PoolConstants.MAX_COMMISSION_BPS);
         }
-        _validateParameter(PoolConstants.PARAM_MIN_DEPOSIT, params.minDeposit);
-        _validateDefaults(defaults);
+        ParameterLogic.validateInitial(params.minDeposit, defaults);
         _initializePool(params, defaults, owner_, msg.sender);
     }
 }
