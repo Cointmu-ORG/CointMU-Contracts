@@ -193,7 +193,7 @@ contract OracleCommitteeTest is CommitteeFixture {
 
     function test_heldReportIsAVoteThatSucceeds() public {
         IStakingPool.OracleReport memory r = _report();
-        r.clBalanceGwei += 5e9; // a CL rise far above the bound
+        r.clBalanceGwei /= 2; // a loss far above the bound
         _votes(0, 3, r);
         (bytes32 heldHash,,,) = pool.heldReport();
         assertEq(heldHash, _hash(r), "the pool holds it; the committee's vote stands");

@@ -67,6 +67,9 @@ abstract contract StakingPoolStorage is IStakingPool {
         uint64 clProcessedDepositsGwei;
         uint64 lastRefSlot;
         uint64 lastReportTimestamp;
+        /// Value the last report showed above the rise bound (spec 5.5), in wei. Held or staked
+        /// like any other CMU, but left out of totalAssets until later reports recognise it.
+        uint192 unrecognisedAssets;
         uint256 highWaterMark;
         // Commission.
         uint16 commissionBps;

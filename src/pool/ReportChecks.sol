@@ -17,12 +17,12 @@ import {StakingPoolStorage} from "./StakingPoolStorage.sol";
 library ReportChecks {
     using SafeCast for uint256;
 
-    /// @notice Valuation of one report. `el` is the recognised part of `elReceivedWei`.
+    /// @notice Valuation of one report. `unrecognised` is the value above the rise bound, not
+    ///         part of `post` or `rewards`.
     struct Assessment {
         uint256 pre;
         uint256 post;
-        uint256 el;
-        uint256 deferred;
+        uint256 unrecognised;
         int256 rewards;
     }
 
@@ -66,13 +66,13 @@ library ReportChecks {
     ///         Less than one frame after the last value report, a report must be a
     ///         continuation: the stored CL figures and no elReceivedWei, so it moves only
     ///         validator statuses; while a report is held it reverts ReportIsHeld. Any other
-    ///         report is a value report: a rise above the bound is deferred from
-    ///         `elReceivedWei` if it can be, else the report is held; a loss above the bound is
-    ///         held unless it confirms an earlier held loss of about the same size.
+    ///         report is a value report: a rise above the bound applies up to the bound and
+    ///         the rest stays unrecognised until later reports; a loss above the bound is held
+    ///         unless it confirms an earlier held loss of about the same size.
     /// @dev Called only by submitReport. A held report also starts a new frame, so nothing but
     ///      the guardian, the owner or a fresh report one frame later resolves it.
     /// @return applies False when the report was held.
-    /// @return bounded The assessment after any deferral.
+    /// @return bounded The assessment with the rise cut to the bound.
     function applyBounds(
         StakingPoolStorage.Layout storage l,
         IStakingPool.OracleReport calldata r,
@@ -82,16 +82,18 @@ library ReportChecks {
         uint64 anchor = l.lastValueRefSlot;
         if (anchor != 0 && r.refSlot < anchor + PoolConstants.FRAME_SLOTS) {
             _checkContinuation(l, r, anchor);
-            return (true, a); // the stored figures give rewards == 0 exactly
+            // The stored figures move no value, and what they left unrecognised stays so.
+            (a.post, a.rewards, a.unrecognised) = (a.pre, 0, l.unrecognisedAssets);
+            return (true, a);
         }
         // The stored CL figures date from the anchor once it applied (lastRefSlot >= anchor;
         // continuations only move lastRefSlot), else from lastRefSlot (anchor held or none).
         uint64 riseBase = anchor != 0 && l.lastRefSlot >= anchor ? anchor : l.lastRefSlot;
         l.lastValueRefSlot = r.refSlot;
 
-        if (a.rewards > 0) applies = _boundRise(l, r, a, uint256(r.refSlot - riseBase) * secondsPerSlot);
+        applies = true;
+        if (a.rewards > 0) _boundRise(l, a, uint256(r.refSlot - riseBase) * secondsPerSlot);
         else if (a.rewards < 0) applies = _boundLoss(l, r, a);
-        else applies = true;
         bounded = a;
     }
 
@@ -111,26 +113,15 @@ library ReportChecks {
         }
     }
 
-    function _boundRise(
-        StakingPoolStorage.Layout storage l,
-        IStakingPool.OracleReport calldata r,
-        Assessment memory a,
-        uint256 elapsed
-    ) private returns (bool applies) {
+    /// @dev A stranger can top up a validator or send CMU to the pool, so a rise above the bound
+    ///      must not stop reports: it is spread over later ones instead.
+    function _boundRise(StakingPoolStorage.Layout storage l, Assessment memory a, uint256 elapsed) private view {
         uint256 limit = ReportMath.maxRise(a.pre, l.params.maxRewardAprBps, elapsed, l.params.maxReportGap);
         uint256 rise = uint256(a.rewards);
-        if (rise <= limit) return true;
-
-        uint256 excess = rise - limit;
-        if (excess > a.el) {
-            _hold(l, r, PoolConstants.REASON_MAX_RISE, rise, limit);
-            return false;
-        }
-        a.el -= excess;
-        a.deferred = excess;
-        a.post -= excess;
+        if (rise <= limit) return;
+        a.unrecognised = rise - limit;
+        a.post -= a.unrecognised;
         a.rewards = limit.toInt256();
-        return true;
     }
 
     function _boundLoss(StakingPoolStorage.Layout storage l, IStakingPool.OracleReport calldata r, Assessment memory a)
@@ -147,28 +138,27 @@ library ReportChecks {
             emit IStakingPool.HeldReportConfirmed(r.refSlot, msg.sender);
             return true;
         }
-        _hold(l, r, PoolConstants.REASON_MAX_LOSS, loss, limit);
+        _hold(l, r, loss, limit);
         return false;
     }
 
+    /// @dev The loss window keeps counting from the loss that opened it; a much larger loss opens
+    ///      a new one.
     function _hold(
         StakingPoolStorage.Layout storage l,
         IStakingPool.OracleReport calldata r,
-        bytes32 reason,
-        uint256 value,
+        uint256 loss,
         uint256 limit
     ) private {
-        // A loss window keeps counting from the first held loss; anything else starts a new one.
-        bool isLoss = reason == PoolConstants.REASON_MAX_LOSS;
-        if (!isLoss || !_isInLossWindow(l, value, limit)) {
+        if (!_isInLossWindow(l, loss, limit)) {
             l.firstHeldRefSlot = r.refSlot;
-            l.firstHeldLossGwei = isLoss ? Math.ceilDiv(value, PoolConstants.WEI_PER_GWEI).toUint64() : 0;
+            l.firstHeldLossGwei = Math.ceilDiv(loss, PoolConstants.WEI_PER_GWEI).toUint64();
         }
         bytes32 reportHash = keccak256(abi.encode(r));
         l.heldReportHash = reportHash;
         l.heldRefSlot = r.refSlot;
-        l.heldReason = reason;
-        emit IStakingPool.ReportHeld(r.refSlot, reportHash, reason, value, limit);
+        l.heldReason = PoolConstants.REASON_MAX_LOSS;
+        emit IStakingPool.ReportHeld(r.refSlot, reportHash, PoolConstants.REASON_MAX_LOSS, loss, limit);
     }
 
     /// @dev True while a loss is held and `loss` exceeds the one that opened its window by at
@@ -178,7 +168,7 @@ library ReportChecks {
         view
         returns (bool)
     {
-        return l.heldReportHash != bytes32(0) && l.heldReason == PoolConstants.REASON_MAX_LOSS
-            && loss <= uint256(l.firstHeldLossGwei) * PoolConstants.WEI_PER_GWEI + limit;
+        return
+            l.heldReportHash != bytes32(0) && loss <= uint256(l.firstHeldLossGwei) * PoolConstants.WEI_PER_GWEI + limit;
     }
 }

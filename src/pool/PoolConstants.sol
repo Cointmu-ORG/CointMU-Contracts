@@ -94,7 +94,6 @@ library PoolConstants {
     uint64 internal constant MAX_REPORT_AGE_SLOTS = 900;
 
     // Reasons of ReportHeld.
-    bytes32 internal constant REASON_MAX_RISE = keccak256("MAX_RISE");
     bytes32 internal constant REASON_MAX_LOSS = keccak256("MAX_LOSS");
 
     // Checks of ReportOutOfBounds.

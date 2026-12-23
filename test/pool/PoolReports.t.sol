@@ -8,7 +8,6 @@ import {RevertingSplitter} from "../mocks/SplitterMock.sol";
 import {PoolFixture} from "../utils/PoolFixture.sol";
 
 contract PoolReportsTest is PoolFixture {
-    bytes32 internal constant MAX_RISE = keccak256("MAX_RISE");
     bytes32 internal constant MAX_LOSS = keccak256("MAX_LOSS");
 
     /// @dev 101 CMU: 5 buffered, 96 on the CL.
@@ -25,10 +24,11 @@ contract PoolReportsTest is PoolFixture {
         return keccak256(abi.encode(r));
     }
 
-    function _holdRise() internal returns (IStakingPool.OracleReport memory r) {
+    /// @dev A loss of 6 of 101 CMU, above the 5 % bound.
+    function _holdLoss() internal returns (IStakingPool.OracleReport memory r) {
         _stakedPool();
         r = _reportAfter(1 days);
-        r.clBalanceGwei += 5e9; // a 5 CMU top-up on the CL cannot be a protocol reward
+        r.clBalanceGwei = 90e9;
         _submit(r);
     }
 
@@ -149,7 +149,7 @@ contract PoolReportsTest is PoolFixture {
     // Rise bound
     // ---------------------------------------------------------------------------------------
 
-    function test_report_riseClampedByDeferringEl() public {
+    function test_report_elRiseAppliesUpToTheBound() public {
         _stakedPool();
         uint256 pre = pool.totalAssets();
         vm.deal(address(pool), address(pool).balance + 1 ether);
@@ -165,52 +165,94 @@ contract PoolReportsTest is PoolFixture {
         );
         _submit(r);
 
-        assertEq(pool.exposed_accountedBalance(), accountedBefore + limit);
-        (bytes32 heldHash,,,) = pool.heldReport();
-        assertEq(heldHash, bytes32(0));
+        assertEq(pool.exposed_accountedBalance(), accountedBefore + 1 ether, "all the cash is usable");
+        assertEq(pool.poolSummary().unrecognisedAssets, 1 ether - limit);
 
-        // The deferred wei is still unaccounted, and a later report recognises it.
-        IStakingPool.OracleReport memory next = _reportAfter(1 days);
-        next.elReceivedWei = 1 ether - limit;
+        // The next report recognises more of it, although it brings no new CMU.
         uint256 limit2 = _maxRise(pool.totalAssets(), 1 days);
-        _submit(next);
-        assertEq(pool.exposed_accountedBalance(), accountedBefore + limit + limit2);
+        _submit(_reportAfter(1 days));
+        assertEq(pool.totalAssets(), pre + limit + limit2);
+        assertEq(pool.poolSummary().unrecognisedAssets, 1 ether - limit - limit2);
     }
 
-    function test_report_riseFromClHeld() public {
+    /// @dev Anyone can top up a validator: the pool keeps finalizing and taking deposits.
+    function test_report_clRiseAppliesUpToTheBound() public {
         _stakedPool();
         uint256 shares = pool.sharesOf(alice);
         vm.prank(alice);
-        uint256 finalized = pool.requestWithdraw(shares / 100);
-        pool.exposed_finalizeUpTo(finalized);
-        vm.prank(alice);
-        uint256 pending = pool.requestWithdraw(shares / 100);
+        uint256 ticket = pool.requestWithdraw(shares / 100);
         uint256 pre = pool.totalAssets();
+        uint256 limit = _maxRise(pre, 1 days);
+        pool.exposed_setCommissionBps(0);
 
         IStakingPool.OracleReport memory r = _reportAfter(1 days);
         r.clBalanceGwei += 5e9;
-        r.finalizeUpToRequestId = pending;
-        vm.expectEmit(true, false, false, true, address(pool));
-        emit IStakingPool.ReportHeld(r.refSlot, _hash(r), MAX_RISE, 5 ether, _maxRise(pre, 1 days));
+        r.finalizeUpToRequestId = ticket;
         _submit(r);
 
-        (bytes32 heldHash, uint64 heldSlot, uint64 firstHeld, bytes32 reason) = pool.heldReport();
-        assertEq(heldHash, _hash(r));
-        assertEq(heldSlot, r.refSlot);
-        assertEq(firstHeld, r.refSlot);
-        assertEq(reason, MAX_RISE);
-        assertEq(pool.totalAssets(), pre, "nothing applied");
-        assertEq(uint8(pool.getWithdrawalRequest(pending).status), uint8(IStakingPool.WithdrawalStatus.Pending));
+        (bytes32 heldHash,,,) = pool.heldReport();
+        assertEq(heldHash, bytes32(0));
+        assertEq(uint8(pool.getWithdrawalRequest(ticket).status), uint8(IStakingPool.WithdrawalStatus.Finalized));
+        assertEq(pool.totalAssets() + pool.exposed_reservedAssets(), pre + limit);
+        assertEq(pool.poolSummary().unrecognisedAssets, 5 ether - limit);
+        assertEq(pool.exposed_clBalanceGwei(), r.clBalanceGwei);
+        _deposit(bob, 1 ether);
+    }
 
-        vm.prank(bob);
-        vm.expectRevert(abi.encodeWithSelector(IStakingPool.ReportIsHeld.selector, r.refSlot));
-        pool.deposit{value: 1 ether}();
+    /// @dev Exit cash that arrives together with a top-up is spendable at once.
+    function test_report_topUpDoesNotHoldBackExitCash() public {
+        _stakedPool();
+        uint256 shares = pool.convertToShares(36 ether);
+        vm.prank(alice);
+        uint256 ticket = pool.requestWithdraw(shares);
+        vm.deal(address(pool), address(pool).balance + 32 ether);
+        IStakingPool.OracleReport memory r = _reportAfter(1 days);
+        r.clBalanceGwei = 96e9 - 32e9 + 5e9; // one validator swept, another topped up
+        r.elReceivedWei = 32 ether;
+        r.finalizeUpToRequestId = ticket;
+        _submit(r);
+        assertEq(uint8(pool.getWithdrawalRequest(ticket).status), uint8(IStakingPool.WithdrawalStatus.Finalized));
+    }
 
-        // Withdrawals stay open.
-        vm.startPrank(alice);
-        pool.requestWithdraw(shares / 100);
-        pool.claim(finalized);
-        vm.stopPrank();
+    function test_report_lossUsesUpUnrecognisedValueFirst() public {
+        _stakedPool();
+        IStakingPool.OracleReport memory r = _reportAfter(1 days);
+        r.clBalanceGwei = 106e9; // +10
+        _submit(r);
+        uint256 pre = pool.totalAssets();
+        uint256 left = pool.poolSummary().unrecognisedAssets;
+
+        r = _reportAfter(1 days);
+        r.clBalanceGwei = 98e9; // -8: covered
+        _submit(r);
+        uint256 limit = _maxRise(pre, 1 days);
+        assertEq(pool.totalAssets(), pre + limit);
+        assertEq(pool.poolSummary().unrecognisedAssets, left - 8 ether - limit);
+
+        pre = pool.totalAssets();
+        left = pool.poolSummary().unrecognisedAssets;
+        r = _reportAfter(1 days);
+        r.clBalanceGwei = 93e9; // -5: more than what is left
+        _submit(r);
+        assertEq(pool.totalAssets(), pre + left - 5 ether);
+        assertEq(pool.poolSummary().unrecognisedAssets, 0);
+    }
+
+    function test_report_heldLossKeepsUnrecognisedValueUntilApplied() public {
+        _stakedPool();
+        IStakingPool.OracleReport memory r = _reportAfter(1 days);
+        r.clBalanceGwei = 98e9; // +2
+        _submit(r);
+        uint256 pre = pool.totalAssets();
+        uint256 left = pool.poolSummary().unrecognisedAssets;
+        r = _reportAfter(1 days);
+        r.clBalanceGwei = 88e9; // -10
+        _submit(r);
+        assertEq(pool.poolSummary().unrecognisedAssets, left);
+        vm.prank(guardian);
+        pool.confirmHeldReport(r);
+        assertEq(pool.totalAssets(), pre + left - 10 ether);
+        assertEq(pool.poolSummary().unrecognisedAssets, 0);
     }
 
     // ---------------------------------------------------------------------------------------
@@ -258,20 +300,8 @@ contract PoolReportsTest is PoolFixture {
         assertEq(pool.totalAssets(), pre - 6 ether);
     }
 
-    function test_report_lossWindowRestartsAfterRiseHold() public {
-        IStakingPool.OracleReport memory rise = _holdRise();
-        // One frame later: within a frame of the hold only continuations are allowed (spec 5.3).
-        IStakingPool.OracleReport memory loss = _reportAfter(12 hours);
-        loss.clBalanceGwei = 90e9;
-        _submit(loss);
-        (,, uint64 firstHeld, bytes32 reason) = pool.heldReport();
-        assertEq(reason, MAX_LOSS);
-        assertEq(firstHeld, loss.refSlot, "a rise hold does not start the loss window");
-        assertGt(loss.refSlot, rise.refSlot);
-    }
-
     function test_report_newerPassingReportClearsHold() public {
-        _holdRise();
+        _holdLoss();
         // One frame later: within a frame of the hold only continuations are allowed (spec 5.3).
         IStakingPool.OracleReport memory r = _reportAfter(12 hours);
         _submit(r);
@@ -281,7 +311,7 @@ contract PoolReportsTest is PoolFixture {
     }
 
     function test_submitReport_revertsAtOrBelowHeldRefSlot() public {
-        IStakingPool.OracleReport memory held = _holdRise();
+        IStakingPool.OracleReport memory held = _holdLoss();
         IStakingPool.OracleReport memory again = _baseReport();
         assertEq(again.refSlot, held.refSlot);
         vm.prank(oracle);
@@ -290,7 +320,7 @@ contract PoolReportsTest is PoolFixture {
     }
 
     function test_confirmHeldReport_byGuardian() public {
-        IStakingPool.OracleReport memory r = _holdRise();
+        IStakingPool.OracleReport memory r = _holdLoss();
         vm.expectEmit(true, true, false, false, address(pool));
         emit IStakingPool.HeldReportConfirmed(r.refSlot, guardian);
         vm.prank(guardian);
@@ -302,14 +332,14 @@ contract PoolReportsTest is PoolFixture {
     }
 
     function test_confirmHeldReport_byOwner() public {
-        IStakingPool.OracleReport memory r = _holdRise();
+        IStakingPool.OracleReport memory r = _holdLoss();
         vm.prank(owner);
         pool.confirmHeldReport(r);
         assertEq(pool.exposed_clBalanceGwei(), r.clBalanceGwei);
     }
 
     function test_confirmHeldReport_hashMismatch() public {
-        IStakingPool.OracleReport memory r = _holdRise();
+        IStakingPool.OracleReport memory r = _holdLoss();
         bytes32 held = _hash(r);
         r.clBalanceGwei += 1;
         vm.prank(guardian);
@@ -328,7 +358,7 @@ contract PoolReportsTest is PoolFixture {
     }
 
     function test_rejectHeldReport_clears() public {
-        IStakingPool.OracleReport memory r = _holdRise();
+        IStakingPool.OracleReport memory r = _holdLoss();
         vm.expectEmit(true, true, false, false, address(pool));
         emit IStakingPool.HeldReportRejected(r.refSlot, guardian);
         vm.prank(guardian);
@@ -339,7 +369,7 @@ contract PoolReportsTest is PoolFixture {
     }
 
     function test_held_byOthers_unauthorized() public {
-        IStakingPool.OracleReport memory r = _holdRise();
+        IStakingPool.OracleReport memory r = _holdLoss();
         vm.startPrank(oracle);
         vm.expectRevert(abi.encodeWithSelector(IStakingPool.Unauthorized.selector, oracle));
         pool.confirmHeldReport(r);

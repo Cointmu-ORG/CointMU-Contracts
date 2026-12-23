@@ -120,6 +120,8 @@ interface IStakingPool {
         bool reportsPaused;
         /// True while a report that broke a sanity bound waits (deposits and finalization stop).
         bool isReportHeld;
+        /// Value above the rise bound at the last report, in wei. Not part of totalAssets.
+        uint256 unrecognisedAssets;
     }
 
     /// @notice Oracle report for one frame. Consensus-layer values are taken at `refSlot`.
@@ -182,21 +184,21 @@ interface IStakingPool {
     ///        (slashing, penalties). Excludes user deposits and withdrawals.
     /// @param commissionShares Shares minted to the commission recipient (0 on losses or below
     ///        the high-water mark).
-    /// @param deferredElWei Part of `elReceivedWei` left unaccounted so that `rewards` stays
-    ///        within the rise bound; a later report recognises it.
+    /// @param unrecognisedAssets Value above the rise bound, in wei, left out of `totalAssets`;
+    ///        later reports recognise it within the bound, or a loss uses it up first.
     event ReportApplied(
         uint64 indexed refSlot,
         uint64 clBalanceGwei,
         int256 rewards,
         uint256 commissionShares,
-        uint256 deferredElWei,
+        uint256 unrecognisedAssets,
         uint256 totalAssets,
         uint256 totalShares
     );
 
-    /// @notice A report broke the rise or loss bound and was held instead of applied.
+    /// @notice A report broke the loss bound and was held instead of applied.
     /// @param reportHash keccak256(abi.encode(report)); `confirmHeldReport` must match it.
-    /// @param reason keccak256("MAX_RISE") or keccak256("MAX_LOSS").
+    /// @param reason keccak256("MAX_LOSS"), the only reason.
     event ReportHeld(uint64 indexed refSlot, bytes32 reportHash, bytes32 reason, uint256 value, uint256 limit);
 
     /// @notice A held report was applied: confirmed by the guardian or owner, or a loss
@@ -328,8 +330,8 @@ interface IStakingPool {
     ///         keccak256("PROCESSED_DEPOSITS") or
     ///         keccak256("EL_RECEIVED"), or keccak256("SPLIT_CONTINUATION") for a report within
     ///         one frame of the last value report that is not a continuation (spec 5.3; `value`
-    ///         is its refSlot, `limit` the first slot a value report may use). Rise and loss
-    ///         bounds hold a report instead.
+    ///         is its refSlot, `limit` the first slot a value report may use). A loss
+    ///         above the bound holds the report instead.
     error ReportOutOfBounds(bytes32 check, uint256 value, uint256 limit);
     /// @notice The current EIP-7002 fee is above the caller's `maxFeePerRequest`.
     error ExitFeeAboveLimit(uint256 fee, uint256 maxFee);
@@ -439,9 +441,9 @@ interface IStakingPool {
     /// @notice Applies a report: updates accounting, mints commission, records validator status
     ///         changes and finalizes withdrawal requests up to `finalizeUpToRequestId` while
     ///         liquidity allows, at most 30 per report.
-    ///         A report whose net change breaks the rise bound first defers part of
-    ///         `elReceivedWei`; if it still breaks the rise bound, or breaks the loss bound, it is
-    ///         held instead (ReportHeld). A held loss is applied when a later report, at least
+    ///         A report whose net change breaks the rise bound applies up to the bound; the rest
+    ///         stays out of `totalAssets` until later reports (`unrecognisedAssets`). A report
+    ///         that breaks the loss bound is held instead (ReportHeld). A held loss is applied when a later report, at least
     ///         `LOSS_CONFIRM_SLOTS` after the first held refSlot, also breaks the loss bound by
     ///         about as much: at most `MAX_LOSS_BPS` of the pool more than the loss that opened
     ///         the window. A larger loss is held with a window of its own.
@@ -455,7 +457,7 @@ interface IStakingPool {
     ///      (spec 9.1). `confirmHeldReport` does the same.
     function submitReport(OracleReport calldata report) external;
 
-    /// @notice Applies the held report, skipping the rise and loss bounds and the age limit.
+    /// @notice Applies the held report, skipping the value bounds and the age limit.
     ///         Guardian or owner. Reverts ReportsPaused while reports are paused.
     /// @param report Must hash to the held report hash.
     function confirmHeldReport(OracleReport calldata report) external;

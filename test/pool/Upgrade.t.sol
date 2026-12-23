@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.39;
 
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {BeaconProxy} from "@openzeppelin/contracts/proxy/beacon/BeaconProxy.sol";
 import {UpgradeableBeacon} from "@openzeppelin/contracts/proxy/beacon/UpgradeableBeacon.sol";
 import {Initializable} from "@openzeppelin/contracts/proxy/utils/Initializable.sol";
@@ -40,6 +41,7 @@ contract UpgradeTest is SystemContracts {
     uint64 internal stakeTime;
     uint64 internal partialSlot;
     uint64 internal heldRefSlot;
+    uint256 internal heldLossGwei;
     bytes32 internal heldHash;
     uint64 internal commissionEta;
 
@@ -113,7 +115,7 @@ contract UpgradeTest is SystemContracts {
         vm.warp(block.timestamp + 1 hours);
         IStakingPool.OracleReport memory r;
         r.refSlot = _currentSlot();
-        r.clBalanceGwei = 1e9;
+        r.clBalanceGwei = 1.5e9; // 0.5 CMU above the deposit: most of it stays unrecognised
         r.clProcessedDepositsGwei = 1e9;
         r.confirmedValidatorIds = ids;
         r.finalizeUpToRequestId = 1;
@@ -136,13 +138,16 @@ contract UpgradeTest is SystemContracts {
         pool.requestPartialWithdrawal{value: 1}(0, 1, 1);
         partialSlot = _currentSlot();
 
-        // A rise far above the bound with no EL income: held (spec 5.5). One frame (7 200 slots)
+        // A loss far above the bound: held (spec 5.5). One frame (7 200 slots)
         // after the first report, so it is a value report, not a continuation (spec 5.3).
         vm.warp(block.timestamp + 12 hours);
         IStakingPool.OracleReport memory big;
         big.refSlot = _currentSlot();
-        big.clBalanceGwei = 34e9;
+        big.clBalanceGwei = 20e9;
         big.clProcessedDepositsGwei = 32e9;
+        // The report shows 20 CMU on the CL where the pool counted 1.5 plus 31 in flight, and the
+        // unrecognised part covers some of the difference.
+        heldLossGwei = Math.ceilDiv(12.5 ether - pool.poolSummary().unrecognisedAssets, 1e9);
         vm.prank(oracle);
         pool.submitReport(big);
         (heldRefSlot, heldHash) = (big.refSlot, keccak256(abi.encode(big)));
@@ -328,7 +333,12 @@ contract UpgradeTest is SystemContracts {
             uint256(s.clBalanceGwei) | (uint256(32e9) << 64) | (uint256(1e9) << 128) | (uint256(firstRefSlot) << 192),
             "clBalanceGwei | totalDepositedGwei | clProcessedDepositsGwei | lastRefSlot"
         );
-        assertEq(_word(15), firstReportTime, "lastReportTimestamp");
+        assertGt(s.unrecognisedAssets, 0);
+        assertEq(
+            _word(15),
+            uint256(firstReportTime) | (s.unrecognisedAssets << 64),
+            "lastReportTimestamp | unrecognisedAssets"
+        );
         assertEq(_word(16), pool.highWaterMark(), "highWaterMark");
         // Commission.
         assertEq(
@@ -343,10 +353,10 @@ contract UpgradeTest is SystemContracts {
         assertEq(_word(20), uint256(heldHash), "heldReportHash");
         assertEq(
             _word(21),
-            uint256(heldRefSlot) | (uint256(heldRefSlot) << 64) | (uint256(heldRefSlot) << 128),
-            "heldRefSlot | firstHeldRefSlot | lastValueRefSlot"
+            uint256(heldRefSlot) | (uint256(heldRefSlot) << 64) | (uint256(heldRefSlot) << 128) | (heldLossGwei << 192),
+            "heldRefSlot | firstHeldRefSlot | lastValueRefSlot | firstHeldLossGwei"
         );
-        assertEq(_word(22), uint256(keccak256("MAX_RISE")), "heldReason");
+        assertEq(_word(22), uint256(keccak256("MAX_LOSS")), "heldReason");
         // Withdrawal queue.
         bytes32 firstRequest = _mapSlot(bytes32(uint256(1)), 23);
         assertEq(

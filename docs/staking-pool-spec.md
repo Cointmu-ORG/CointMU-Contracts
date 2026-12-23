@@ -21,6 +21,7 @@ them for the app's Delegate screens.
 ```
 share price = totalAssets / totalShares
 totalAssets = bufferedAssets + reported validator balances + deposits in flight to the beacon chain
+              - value above the rise bound, not yet recognised
 ```
 
 The pool cannot see the beacon chain. An **oracle** reports validator balances once per frame,
@@ -152,7 +153,7 @@ one transaction.
 | # | Defence | Effect |
 |---|---|---|
 | 1 | **No instant recognition.** `totalAssets` never reads `address(this).balance`. Unaccounted CMU enters only through an oracle report (`elReceivedWei`, section 5) | A donation cannot change the price inside the attacker's transaction, or at all before the next report |
-| 2 | **Rise bound.** A report recognises at most `MAX_REWARD_APR_BPS` of growth, prorated by time (5.5). Extra `elReceivedWei` is deferred; extra CL growth holds the report | A donation is spread over many frames as ordinary rewards for every holder, so there is no step to exploit |
+| 2 | **Rise bound.** A report recognises at most `MAX_REWARD_APR_BPS` of growth, prorated by time (5.5). The rest, from EL income or CL growth, waits for later reports | A donation is spread over many frames as ordinary rewards for every holder, so there is no step to exploit |
 | 3 | **Dead shares.** `createPool` is `payable` and seeds the pool with `seedAssets()` (D13: 1 CMU) in the same transaction that deploys it. The seed's shares go to an unspendable address (`deadShares()`) | The pool is never empty, so there is no "first depositor". Moving the price needs a donation many times the seed, and the dead shares absorb their part of it |
 | 4 | **Virtual shares.** Share math uses `totalShares + virtualShares()` and `totalAssets + 1`, the OpenZeppelin ERC-4626 offset (D13: `virtualShares() = 10**3`) | Defence in depth if the seed is ever bypassed, for example by a bug; bounds rounding loss |
 | 5 | **`minDeposit` and `ZeroShares`** (D1: 1 CMU) | No dust deposits, and no deposit can round to 0 shares |
@@ -204,9 +205,10 @@ report recognises `elReceivedWei`, and down on beacon deposits and claims.
 | `reservedAssets` | on-chain | CMU set aside for finalized, unclaimed tickets. **Not** in totalAssets |
 | `clBalance` | last report | Sum of pool validator balances at `refSlot`, gwei × 1e9 |
 | `inFlight` | on-chain + report | `(totalDepositedGwei - clProcessedDepositsGwei) * 1e9`: sent to the deposit contract, not yet seen by the beacon chain |
+| `unrecognisedAssets` | last report | Value above the rise bound (5.5), kept out of the price. It is ordinary CMU otherwise: it can be staked or pay withdrawals |
 
 ```
-totalAssets = bufferedAssets + clBalance + inFlight
+totalAssets = bufferedAssets + clBalance + inFlight - unrecognisedAssets
 ```
 
 Value moves between the terms without changing the total:
@@ -276,8 +278,8 @@ the last value report's `refSlot` if that report applied, else `lastRefSlot` (th
 report is still held, or there is none yet). Continuations move `lastRefSlot` but not the CL
 figures, so a status-only continuation late in a frame does not shrink the next allowance. After a
 rejected hold followed by continuations, Δt runs from the rejected slot, at least one frame after
-the figures were taken: the bound is stricter than needed there, and an honest rise above it is
-held for the guardian. The frame is a constant of the `ReportChecks` library, not an owner parameter; changing
+the figures were taken: the bound is stricter than needed there, and the part of an honest rise above
+it waits as unrecognised value (5.5). The frame is a constant of the `ReportChecks` library, not an owner parameter; changing
 it is an implementation upgrade.
 
 **Report age.** `submitReport` accepts a `refSlot` at most 900 slots old (90 min at 6 s slots, 3 h
@@ -340,11 +342,11 @@ sequenceDiagram
     P->>P: within one frame of the last value report: require a continuation, not held, else revert
     P->>P: pre = totalAssets(), post = value with the report, rewards = post - pre (signed)
     alt rewards above the rise bound (5.5)
-        P->>P: defer part of elReceived, if CL growth alone is still above, hold and stop
+        P->>P: recognise the bound, keep the rest as unrecognisedAssets
     else loss above the loss bound
         P->>P: hold and stop, unless it confirms an earlier held loss
     end
-    P->>P: apply clBalance, processedDeposits, accountedBalance += recognised elReceived
+    P->>P: apply clBalance, processedDeposits, accountedBalance += elReceived
     P->>P: mint commission shares if rewards push price above the high-water mark, raise the mark
     P->>P: validator status updates (confirmed / invalid / exited / dropped)
     P->>P: finalize tickets <= finalizeUpToRequestId while buffer covers them
@@ -380,7 +382,7 @@ What a dishonest or compromised oracle (quorum) can do, and what limits it:
 | Attack | Effect | Limit |
 |---|---|---|
 | Inflate within the rise bound, every frame | Slow mispricing: withdrawers overpaid, commission on fake rewards | Off-chain monitors compare reports with beacon data; the guardian pauses reports; the owner replaces the oracle. Proofs (5.7) shrink this |
-| Inflate above the rise bound | Step change in price | Report held (5.5); the guardian rejects it |
+| Inflate above the rise bound | None beyond the row above: the price moves by the bound at most | The next honest report drops the excess. `unrecognisedAssets` in `ReportApplied` shows it to monitors at once |
 | Deflate within the loss bound | Depositors buy cheap; finalizing tickets get `min(...)`, a permanent loss to them | Same monitoring and response |
 | Deflate above the loss bound | Step change in price | Report held; applied only by a second report `LOSS_CONFIRM_SLOTS` later or by the guardian, so the guardian has that window to reject |
 | Confirm a front-run key | The pool stakes 31 CMU into a validator it does not own | Confirmation by EIP-4788 proof (v1.1) removes this trust |
@@ -415,12 +417,14 @@ Real staking yield is a few percent a year, so 15 % leaves room for fee and MEV 
 drop in one frame means correlated slashing of a large part of the pool; ordinary offline
 penalties are far smaller.
 
+A rise never holds a report. Anyone can top up a pool validator or send CMU to the pool, so a hold
+would let a stranger stop deposits and finalization.
+
 When a bound is broken:
 
 | Case | Result | Released by |
 |---|---|---|
-| Rise above the maximum, and `elReceivedWei` covers the excess | **Applied, clamped.** The recognised `elReceivedWei` drops by the excess. The deferred part stays unaccounted and counts in a later report (`ReportApplied.deferredElWei`). Deferral stops at the maximum rise, so it can never turn an exit into a fake loss | Automatic |
-| Rise above the maximum from CL balances alone | **Held** (`ReportHeld`, reason `MAX_RISE`). Protocol rewards cannot grow CL balances that fast. Likely causes: a third-party top-up, or a bad oracle | Guardian or owner: `confirmHeldReport(report)` (the hash must match) or `rejectHeldReport()` |
+| Rise above the maximum, from EL income, CL balances or both | **Applied up to the maximum.** All of `elReceivedWei` enters the buffer. The excess becomes `unrecognisedAssets`, outside `totalAssets`. Every value report computes it again from the full balances, so later reports recognise it within their own maximum, and a loss uses it up before it touches the price. Continuations leave it alone | Automatic |
 | Drop above the maximum | **Held** (reason `MAX_LOSS`) | Applied automatically by a later report, at least `LOSS_CONFIRM_SLOTS` (D13: 2 frames) after the first held `refSlot`, that still breaks the loss bound and exceeds the loss that opened the window by at most `MAX_LOSS_BPS` of the pool. A larger loss opens a new window. Or the guardian or owner confirms early, or rejects |
 
 While a report is held (`poolSummary().isReportHeld`, `heldReport()`):
@@ -440,7 +444,7 @@ While a report is held (`poolSummary().isReportHeld`, `heldReport()`):
 
 The guardian (the 2-of-3 maintainers multisig) confirms a held report, together with the oracle
 quorum that submitted it (D17). The timelocked owner can also confirm, but only after its delay;
-the guardian exists so that a real loss, or a legitimate top-up, does not freeze finalization for
+the guardian exists so that a real loss does not freeze finalization for
 the whole timelock delay. A confirmed report therefore needs both the oracle quorum and the
 guardian multisig to agree. Every bound value is an owner parameter, so changing one goes through
 the timelock. The values are fixed for now and are to be revisited after the devnet rehearsal
@@ -975,7 +979,8 @@ keep working.
 | Anyone | Withdrawal-request spam: split a deposit into thousands of tiny requests (each worth at least 1 wei) ahead of honest ones | Honest tickets behind the spam wait longer for finalization; the oracle pays for more continuations | A report finalizes at most 30 requests (5.3), so its gas stays bounded and every report lands; the spammer pays a new ticket's storage and a deposit per request, and its shares stay escrowed until it claims; FIFO keeps the order fair | Delay only: about one continuation (3 committee votes) per 30 spam requests; no CMU is mispriced |
 | Oracle quorum | Only ever send partial batches: leave some confirmed, invalid, exited or dropped ids out, frame after frame | Confirmed keys wait to be staked (the buffer earns nothing); exited validators still count as `ExitRequested` or `Staked`, so the forced-exit shortfall (7.1) counts their 32 CMU as still coming and forced exits trigger late or pick an exited key (the caller's fee is wasted); dropped exits are not retried | Balances are pool-wide (5.3 snapshot rules), so value stays exact whatever the lists hold; monitors compare each report's lists with the beacon chain; the guardian pauses reports and the owner replaces the oracle | Liveness only, like withholding reports; no CMU is mispriced |
 | Oracle quorum (or a real hold) | A held report blocks continuations | Status updates (confirmations, exits, dropped exits) wait; staking of confirmed keys and the forced-exit count lag | The guardian confirms or rejects at once; otherwise a value report one frame later replaces or confirms the hold (5.3, 5.5) | **Accepted cost:** updates wait up to one frame, or `LOSS_CONFIRM_SLOTS` for a held loss the guardian leaves alone. No value is lost |
-| Oracle quorum | Large fake rise or loss | Step change in price | Held (5.5); the guardian rejects it | A fake loss applies if a second fake report lands `LOSS_CONFIRM_SLOTS` later and the guardian has not acted |
+| Oracle quorum | Large fake rise | Same as a misreport within the bounds | Recognised only up to the bound per frame (5.5); the next honest report drops the rest | As above |
+| Oracle quorum | Large fake loss | Step change in price | Held (5.5); the guardian rejects it | A fake loss applies if a second fake report lands `LOSS_CONFIRM_SLOTS` later and the guardian has not acted |
 | Oracle quorum | Confirm a front-run key | 31 CMU staked into a foreign validator | Vetted key limit; credential proofs (D15) | Until v1.1 |
 | Oracle quorum | Stop reporting | No finalization; withdrawals stall | Owner replaces the oracle (timelock) | Stall for the timelock delay (D3) |
 | Guardian | Confirm a fake held report together with a compromised oracle | Step change in price | Needs both to collude; owner replaces both | Collusion (D17) |
@@ -1130,7 +1135,7 @@ withdraw to test account 0, not to a pool.
    tests for:
    - deposit and withdraw math and rounding;
    - inflation and donation scenarios;
-   - report bounds, deferral and held reports;
+   - report bounds, unrecognised value and held reports;
    - FIFO finalization;
    - forced exits and fee refunds;
    - commission attribution per report, rounding, redeem and release; a change of operator,

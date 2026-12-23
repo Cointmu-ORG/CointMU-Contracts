@@ -335,7 +335,7 @@ contract ReportContinuationTest is PoolFixture {
         IStakingPool.OracleReport memory value = _at(opened + FRAME);
         value.clBalanceGwei += _frameRiseGwei(FRAME) / 2;
         _submit(value);
-        assertEq(_heldHash(), bytes32(0), "an honest rise over one frame applies");
+        assertEq(pool.poolSummary().unrecognisedAssets, 0, "an honest rise over one frame applies in full");
         assertEq(pool.poolSummary().clBalanceGwei, value.clBalanceGwei);
     }
 
@@ -346,22 +346,36 @@ contract ReportContinuationTest is PoolFixture {
         IStakingPool.OracleReport memory value = _at(opened + FRAME);
         value.clBalanceGwei += 2 * _frameRiseGwei(FRAME);
         _submit(value);
-        assertEq(_heldHash(), keccak256(abi.encode(value)), "twice the frame allowance is held");
+        assertGt(pool.poolSummary().unrecognisedAssets, 0, "twice the frame allowance does not fit");
     }
 
-    /// @dev After the guardian confirms a held rise, the allowance runs from the confirmed slot.
+    /// @dev After the guardian confirms a held loss, the allowance runs from the confirmed slot.
     function test_riseBound_confirmedHoldThenLateContinuation() public {
-        IStakingPool.OracleReport memory topUp = _at(opened + FRAME);
-        topUp.clBalanceGwei += 5e9;
-        _submit(topUp);
+        IStakingPool.OracleReport memory held = _holdSixPercentLoss();
         vm.prank(guardian);
-        pool.confirmHeldReport(topUp);
-        IStakingPool.OracleReport memory late = _at(topUp.refSlot + FRAME - 200);
-        late.confirmedValidatorIds = _ids(0, 1);
+        pool.confirmHeldReport(held);
+        IStakingPool.OracleReport memory late = _at(held.refSlot + FRAME - 200);
+        late.confirmedValidatorIds = _one(1);
         _submit(late);
-        IStakingPool.OracleReport memory value = _at(topUp.refSlot + FRAME);
+        IStakingPool.OracleReport memory value = _at(held.refSlot + FRAME);
         value.clBalanceGwei += _frameRiseGwei(FRAME) / 2;
         _submit(value);
         assertEq(_heldHash(), bytes32(0));
+        assertEq(pool.poolSummary().unrecognisedAssets, 0);
+    }
+
+    /// @dev A continuation neither recognises nor drops what the value report left over.
+    function test_continuation_keepsUnrecognisedValue() public {
+        IStakingPool.OracleReport memory value = _at(opened + FRAME);
+        value.clBalanceGwei += 5e9;
+        _submit(value);
+        uint256 assets = pool.totalAssets();
+        uint256 left = pool.poolSummary().unrecognisedAssets;
+        assertGt(left, 0);
+        uint256 shares = pool.totalShares();
+        _submit(_at(value.refSlot + 1));
+        assertEq(pool.totalAssets(), assets);
+        assertEq(pool.poolSummary().unrecognisedAssets, left);
+        assertEq(pool.totalShares(), shares, "no commission");
     }
 }

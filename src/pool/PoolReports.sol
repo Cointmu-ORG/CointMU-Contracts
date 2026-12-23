@@ -90,12 +90,12 @@ abstract contract PoolReports is PoolWithdrawals {
         _checkValidatorUpdates(r);
     }
 
+    /// @dev `post` counts all value the report shows, also what earlier reports left unrecognised.
     function _assess(OracleReport calldata r) internal view returns (ReportChecks.Assessment memory a) {
         Layout storage l = _layout();
         uint256 inFlight = uint256(l.totalDepositedGwei - r.clProcessedDepositsGwei) * PoolConstants.WEI_PER_GWEI;
         a.pre = _totalAssets();
-        a.el = r.elReceivedWei;
-        a.post = _bufferedAssets() + a.el + uint256(r.clBalanceGwei) * PoolConstants.WEI_PER_GWEI + inFlight;
+        a.post = _bufferedAssets() + r.elReceivedWei + uint256(r.clBalanceGwei) * PoolConstants.WEI_PER_GWEI + inFlight;
         a.rewards = a.post.toInt256() - a.pre.toInt256();
     }
 
@@ -110,7 +110,8 @@ abstract contract PoolReports is PoolWithdrawals {
 
     function _applyReport(OracleReport calldata r, ReportChecks.Assessment memory a) internal {
         Layout storage l = _layout();
-        l.accountedBalance += a.el;
+        l.accountedBalance += r.elReceivedWei;
+        l.unrecognisedAssets = a.unrecognised.toUint192();
         l.clBalanceGwei = r.clBalanceGwei;
         l.clProcessedDepositsGwei = r.clProcessedDepositsGwei;
         l.lastRefSlot = r.refSlot;
@@ -121,7 +122,7 @@ abstract contract PoolReports is PoolWithdrawals {
         _applyValidatorUpdates(r);
         _finalizeUpTo(r.finalizeUpToRequestId);
         emit ReportApplied(
-            r.refSlot, r.clBalanceGwei, a.rewards, commissionShares, a.deferred, _totalAssets(), l.totalShares
+            r.refSlot, r.clBalanceGwei, a.rewards, commissionShares, a.unrecognised, _totalAssets(), l.totalShares
         );
         // Last, after every state change: attribute the commission in the splitter (spec 9.1).
         // A reverting splitter reverts the report.

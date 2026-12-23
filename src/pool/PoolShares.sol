@@ -125,7 +125,9 @@ abstract contract PoolShares is StakingPoolStorage, ReentrancyGuardTransient {
     }
 
     function _totalAssets() internal view returns (uint256) {
-        return _bufferedAssets() + uint256(_layout().clBalanceGwei) * PoolConstants.WEI_PER_GWEI + _inFlightAssets();
+        Layout storage l = _layout();
+        return _bufferedAssets() + uint256(l.clBalanceGwei) * PoolConstants.WEI_PER_GWEI + _inFlightAssets()
+            - l.unrecognisedAssets;
     }
 
     /// @dev assets × (S + V) / (A + 1), rounded down.

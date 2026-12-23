@@ -22,6 +22,7 @@ contract PoolInvariantsTest is PoolFixture {
     /// @dev Shows that runs reach applied reports, claims and commission mints.
     function afterInvariant() external view {
         console.log("applied reports", handler.appliedReports());
+        console.log("cut rises", handler.cutRises());
         console.log("claims", handler.claims());
         console.log("commission mints", handler.commissionMints());
     }
@@ -29,10 +30,16 @@ contract PoolInvariantsTest is PoolFixture {
     function invariant_assetsMatchTerms() public view {
         IStakingPool.PoolSummary memory s = pool.poolSummary();
         // The handler stakes by moving processed CL balance, so nothing is in flight.
-        assertEq(pool.totalAssets(), s.bufferedAssets + uint256(s.clBalanceGwei) * 1e9);
+        assertEq(pool.totalAssets() + s.unrecognisedAssets, s.bufferedAssets + uint256(s.clBalanceGwei) * 1e9);
         uint256 accounted = pool.exposed_accountedBalance();
         assertGe(address(pool).balance, accounted);
         assertGe(accounted, pool.exposed_reservedAssets());
+    }
+
+    /// @dev Whoever sends CMU, a report raises the value at most by the bound and is never held.
+    function invariant_riseIsCutNeverHeld() public view {
+        assertFalse(handler.ghostRiseAboveBound(), "rise above the bound recognised");
+        assertFalse(handler.ghostRiseHeld(), "report held without a loss");
     }
 
     function invariant_sharesConserved() public view {

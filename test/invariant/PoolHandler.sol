@@ -63,6 +63,11 @@ contract PoolHandler is HandlerBase {
     uint256 public appliedReports;
     uint256 public claims;
     uint256 public commissionMints;
+    uint256 public cutRises;
+    bool public ghostRiseAboveBound;
+    bool public ghostRiseHeld;
+    uint256 internal lastRefSlot;
+    uint256 internal toppedUpGwei;
 
     constructor(PoolHarness pool_, address oracle_, address recipient_, address[] memory actors_)
         HandlerBase(pool_, oracle_)
@@ -130,16 +135,25 @@ contract PoolHandler is HandlerBase {
         uint256 cl = uint256(pool.exposed_clBalanceGwei());
         int256 changeBps = changeSeed % 16 == 0 ? -600 : int256(bound(changeSeed, 0, 8)) - 4;
         uint256 newCl = changeBps >= 0 ? cl + (cl * uint256(changeBps)) / BPS : cl - (cl * uint256(-changeBps)) / BPS;
+        newCl += toppedUpGwei;
+        toppedUpGwei = 0;
         if (newCl > cl) ghostRewardsOffered += (newCl - cl) * 1e9;
         uint256 sweptGwei = (newCl * bound(sweepBps, 0, BPS)) / BPS;
         newCl -= sweptGwei;
         vm.deal(address(pool), address(pool).balance + sweptGwei * 1e9);
 
+        uint256 valueBefore = pool.totalAssets() + pool.exposed_reservedAssets();
+        uint256 bound_ = _riseBound(pool.totalAssets());
         uint256 markBefore = pool.highWaterMark();
         uint256 recipientBefore = pool.sharesOf(recipient);
         bool isApplied = _submit(uint64(newCl), _unaccounted());
+        // The -6 % loss is the only change here that may be held.
+        if (!isApplied && changeBps >= 0) ghostRiseHeld = true;
         if (!isApplied) return;
+        lastRefSlot = _currentSlot();
         ++appliedReports;
+        if (pool.totalAssets() + pool.exposed_reservedAssets() > valueBefore + bound_) ghostRiseAboveBound = true;
+        if (pool.poolSummary().unrecognisedAssets > 0) ++cutRises;
         if (pool.sharesOf(recipient) > recipientBefore) ++commissionMints;
 
         uint256 markAfter = pool.highWaterMark();
@@ -148,6 +162,19 @@ contract PoolHandler is HandlerBase {
             ghostCommissionBelowMark = true;
         }
         if (markAfter > ghostMaxHighWaterMark) ghostMaxHighWaterMark = markAfter;
+    }
+
+    /// @dev A stranger's beacon deposit to a pool validator; the next report shows it.
+    function topUp(uint256 amountGwei) external {
+        toppedUpGwei += bound(amountGwei, 1e9, 50e9);
+    }
+
+    /// @dev Default 15 % a year, for the time since the last applied report (spec 5.3), at most 7 days. Before
+    ///      the first report the 7 days are the ceiling.
+    function _riseBound(uint256 assets) internal view returns (uint256) {
+        uint256 elapsed = lastRefSlot == 0 ? 7 days : (_currentSlot() - lastRefSlot) * SECONDS_PER_SLOT;
+        if (elapsed > 7 days) elapsed = 7 days;
+        return assets * 1500 * elapsed / (BPS * 365 days);
     }
 
     function donate(uint256 amount) external {
