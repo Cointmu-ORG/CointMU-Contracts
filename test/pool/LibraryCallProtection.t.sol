@@ -3,6 +3,8 @@ pragma solidity 0.8.39;
 
 import {IStakingPool} from "../../src/interfaces/IStakingPool.sol";
 import {ExitLogic} from "../../src/pool/ExitLogic.sol";
+import {ParameterLogic} from "../../src/pool/ParameterLogic.sol";
+import {PoolConstants} from "../../src/pool/PoolConstants.sol";
 import {ReportChecks} from "../../src/pool/ReportChecks.sol";
 import {ValidatorLogic} from "../../src/pool/ValidatorLogic.sol";
 import {PoolFixture} from "../utils/PoolFixture.sol";
@@ -49,6 +51,14 @@ contract LibraryCallProtectionTest is PoolFixture {
         ReportChecks.Assessment memory a;
         _directAndDelegated(
             address(ReportChecks), abi.encodeWithSelector(ReportChecks.applyBounds.selector, slot, r, a, uint256(6))
+        );
+    }
+
+    function test_parameterLogic_directCallReverts() public {
+        uint256 slot = uint256(pool.exposed_storageSlot());
+        _directAndDelegated(
+            address(ParameterLogic),
+            abi.encodeWithSelector(ParameterLogic.set.selector, slot, PoolConstants.PARAM_MIN_DEPOSIT, 2 ether)
         );
     }
 }
