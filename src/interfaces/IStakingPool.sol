@@ -324,7 +324,8 @@ interface IStakingPool {
     /// @notice The report's refSlot is not newer than the last applied report.
     error StaleReport(uint64 refSlot, uint64 lastRefSlot);
     /// @notice A report failed a structural check and was rejected. `check` names it, for
-    ///         example keccak256("REF_SLOT_IN_FUTURE"), keccak256("PROCESSED_DEPOSITS") or
+    ///         example keccak256("REF_SLOT_IN_FUTURE"), keccak256("REF_SLOT_TOO_OLD"),
+    ///         keccak256("PROCESSED_DEPOSITS") or
     ///         keccak256("EL_RECEIVED"), or keccak256("SPLIT_CONTINUATION") for a report within
     ///         one frame of the last value report that is not a continuation (spec 5.3; `value`
     ///         is its refSlot, `limit` the first slot a value report may use). Rise and loss
@@ -441,7 +442,10 @@ interface IStakingPool {
     ///         A report whose net change breaks the rise bound first defers part of
     ///         `elReceivedWei`; if it still breaks the rise bound, or breaks the loss bound, it is
     ///         held instead (ReportHeld). A held loss is applied when a later report, at least
-    ///         `LOSS_CONFIRM_SLOTS` after the first held refSlot, also breaks the loss bound.
+    ///         `LOSS_CONFIRM_SLOTS` after the first held refSlot, also breaks the loss bound by
+    ///         about as much: at most `MAX_LOSS_BPS` of the pool more than the loss that opened
+    ///         the window. A larger loss is held with a window of its own.
+    ///         The refSlot may be at most 900 slots old (ReportOutOfBounds "REF_SLOT_TOO_OLD").
     ///         Within one frame (7 200 slots) of the last value report, applied or held, only a
     ///         continuation is accepted: the stored CL figures and `elReceivedWei` 0, so only
     ///         validator statuses move; it reverts ReportIsHeld while a report is held (spec 5.3).
@@ -451,11 +455,12 @@ interface IStakingPool {
     ///      (spec 9.1). `confirmHeldReport` does the same.
     function submitReport(OracleReport calldata report) external;
 
-    /// @notice Applies the held report, skipping the rise and loss bounds. Guardian or owner.
+    /// @notice Applies the held report, skipping the rise and loss bounds and the age limit.
+    ///         Guardian or owner. Reverts ReportsPaused while reports are paused.
     /// @param report Must hash to the held report hash.
     function confirmHeldReport(OracleReport calldata report) external;
 
-    /// @notice Discards the held report. Guardian or owner.
+    /// @notice Discards the held report. Guardian or owner; open while reports are paused.
     function rejectHeldReport() external;
 
     // ---------------------------------------------------------------------------------------

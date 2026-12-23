@@ -283,4 +283,19 @@ contract OracleCommitteeTest is CommitteeFixture {
         assertEq(pool.exposed_lastRefSlot(), good.refSlot);
         assertEq(uint8(pool.getValidator(1).status), uint8(IStakingPool.ValidatorStatus.Confirmed));
     }
+
+    /// @dev Votes have no expiry of their own; the pool's report age limit gives them one.
+    function test_quorumVoteOnAnOldReportReverts() public {
+        IStakingPool.OracleReport memory r = _report();
+        _votes(0, 2, r);
+        vm.warp(block.timestamp + 901 * uint256(SECONDS_PER_SLOT));
+        vm.prank(members[2]);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                IStakingPool.ReportOutOfBounds.selector, keccak256("REF_SLOT_TOO_OLD"), r.refSlot, _currentSlot() - 900
+            )
+        );
+        committee.submitReport(address(pool), r);
+        assertFalse(committee.hasVoted(address(pool), r.refSlot, members[2]), "vote not spent");
+    }
 }

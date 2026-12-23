@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.39;
 
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
 import {IStakingPool} from "../interfaces/IStakingPool.sol";
 import {PoolConstants} from "./PoolConstants.sol";
@@ -49,13 +50,25 @@ library ReportChecks {
         }
     }
 
+    /// @notice Rejects a report that describes a slot too far in the past (spec 5.5). Only
+    ///         `submitReport` calls it: a held report stays confirmable however long it waits.
+    ///         `checkStructure` already ruled out a future `refSlot`.
+    function checkAge(uint64 refSlot, uint64 currentSlot) external pure {
+        uint64 age = currentSlot - refSlot;
+        if (age > PoolConstants.MAX_REPORT_AGE_SLOTS) {
+            revert IStakingPool.ReportOutOfBounds(
+                PoolConstants.CHECK_REF_SLOT_TOO_OLD, refSlot, currentSlot - PoolConstants.MAX_REPORT_AGE_SLOTS
+            );
+        }
+    }
+
     /// @notice Applies the continuation rule, then the rise and loss bounds (spec 5.3, 5.5).
     ///         Less than one frame after the last value report, a report must be a
     ///         continuation: the stored CL figures and no elReceivedWei, so it moves only
     ///         validator statuses; while a report is held it reverts ReportIsHeld. Any other
     ///         report is a value report: a rise above the bound is deferred from
     ///         `elReceivedWei` if it can be, else the report is held; a loss above the bound is
-    ///         held unless it confirms an earlier held loss.
+    ///         held unless it confirms an earlier held loss of about the same size.
     /// @dev Called only by submitReport. A held report also starts a new frame, so nothing but
     ///      the guardian, the owner or a fresh report one frame later resolves it.
     /// @return applies False when the report was held.
@@ -128,8 +141,8 @@ library ReportChecks {
         uint256 limit = ReportMath.maxLoss(a.pre, l.params.maxLossBps);
         if (loss <= limit) return true;
 
-        bool isConfirmingLoss = l.heldReportHash != bytes32(0) && l.heldReason == PoolConstants.REASON_MAX_LOSS
-            && r.refSlot >= l.firstHeldRefSlot + l.params.lossConfirmSlots;
+        bool isConfirmingLoss =
+            _isInLossWindow(l, loss, limit) && r.refSlot >= l.firstHeldRefSlot + l.params.lossConfirmSlots;
         if (isConfirmingLoss) {
             emit IStakingPool.HeldReportConfirmed(r.refSlot, msg.sender);
             return true;
@@ -146,13 +159,26 @@ library ReportChecks {
         uint256 limit
     ) private {
         // A loss window keeps counting from the first held loss; anything else starts a new one.
-        bool isLossWindowOpen = l.heldReportHash != bytes32(0) && l.heldReason == PoolConstants.REASON_MAX_LOSS
-            && reason == PoolConstants.REASON_MAX_LOSS;
-        if (!isLossWindowOpen) l.firstHeldRefSlot = r.refSlot;
+        bool isLoss = reason == PoolConstants.REASON_MAX_LOSS;
+        if (!isLoss || !_isInLossWindow(l, value, limit)) {
+            l.firstHeldRefSlot = r.refSlot;
+            l.firstHeldLossGwei = isLoss ? Math.ceilDiv(value, PoolConstants.WEI_PER_GWEI).toUint64() : 0;
+        }
         bytes32 reportHash = keccak256(abi.encode(r));
         l.heldReportHash = reportHash;
         l.heldRefSlot = r.refSlot;
         l.heldReason = reason;
         emit IStakingPool.ReportHeld(r.refSlot, reportHash, reason, value, limit);
+    }
+
+    /// @dev True while a loss is held and `loss` exceeds the one that opened its window by at
+    ///      most `limit` (MAX_LOSS_BPS of the pool). A larger loss needs a window of its own.
+    function _isInLossWindow(StakingPoolStorage.Layout storage l, uint256 loss, uint256 limit)
+        private
+        view
+        returns (bool)
+    {
+        return l.heldReportHash != bytes32(0) && l.heldReason == PoolConstants.REASON_MAX_LOSS
+            && loss <= uint256(l.firstHeldLossGwei) * PoolConstants.WEI_PER_GWEI + limit;
     }
 }

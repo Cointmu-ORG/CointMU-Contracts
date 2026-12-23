@@ -25,6 +25,7 @@ abstract contract PoolReports is PoolWithdrawals {
             revert StaleReport(report.refSlot, l.heldRefSlot);
         }
         _checkReport(report);
+        ReportChecks.checkAge(report.refSlot, _currentSlot());
 
         (bool applies, ReportChecks.Assessment memory a) =
             ReportChecks.applyBounds(_layout(), report, _assess(report), SECONDS_PER_SLOT);
@@ -34,6 +35,7 @@ abstract contract PoolReports is PoolWithdrawals {
     /// @inheritdoc IStakingPool
     function confirmHeldReport(OracleReport calldata report) external nonReentrant {
         _onlyGuardianOrOwner();
+        if (_layout().reportsPaused) revert ReportsPaused();
         bytes32 held = _layout().heldReportHash;
         if (held == bytes32(0)) revert NoHeldReport();
         bytes32 given = keccak256(abi.encode(report));
@@ -103,6 +105,7 @@ abstract contract PoolReports is PoolWithdrawals {
         l.heldRefSlot = 0;
         l.firstHeldRefSlot = 0;
         l.heldReason = bytes32(0);
+        l.firstHeldLossGwei = 0;
     }
 
     function _applyReport(OracleReport calldata r, ReportChecks.Assessment memory a) internal {

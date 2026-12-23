@@ -280,6 +280,13 @@ the figures were taken: the bound is stricter than needed there, and an honest r
 held for the guardian. The frame is a constant of the `ReportChecks` library, not an owner parameter; changing
 it is an implementation upgrade.
 
+**Report age.** `submitReport` accepts a `refSlot` at most 900 slots old (90 min at 6 s slots, 3 h
+at 12 s), else it reverts with `ReportOutOfBounds(keccak256("REF_SLOT_TOO_OLD"), refSlot,
+oldestSlot)`. The frame and `LOSS_CONFIRM_SLOTS` are counted in `refSlot`s; the age limit ties them
+to real time, to within 900 slots. After a gap in reporting the oracle takes a new snapshot instead
+of filling in the missed frames. Votes for a report that got too old are void: the members move to
+a new slot. The limit is a constant, like the frame.
+
 **At most 300 ids per report.** The four lists together may hold at most
 `MAX_VALIDATOR_UPDATES_PER_REPORT` = 300 ids; more reverts with
 `ReportOutOfBounds(keccak256("VALIDATOR_COUNT"), count, 300)` before any other list check. One id
@@ -291,7 +298,7 @@ consecutive reports**:
 1. The **opening report** is the frame's value report at `refSlot` S, with its full snapshot
    (5.3 snapshot rules) and the first 300 ids.
 2. Each **continuation** takes the next `refSlot` (S + 1, S + 2, ...; any slot above the last
-   report and not in the future), repeats the opening report's `clBalanceGwei` and
+   report, not in the future and not too old), repeats the opening report's `clBalanceGwei` and
    `clProcessedDepositsGwei` with `elReceivedWei` = 0, and carries the next 300 ids. All
    continuations land before S + 7 200.
 3. Each id goes in exactly one report of the batch, in the list it belongs to; each list stays
@@ -327,7 +334,7 @@ sequenceDiagram
     participant P as StakingPool
     O->>O: read beacon state at refSlot and EL state at refSlot's block
     O->>P: submitReport(report)
-    P->>P: require !reportsPaused, refSlot > lastRefSlot, refSlot <= current slot
+    P->>P: require !reportsPaused, refSlot > lastRefSlot, refSlot <= current slot, at most 900 slots old
     P->>P: require clProcessedDeposits in [previous, totalDeposited], elReceived <= unaccounted
     P->>P: require id lists sorted, disjoint and allowed by status, else revert (no hold)
     P->>P: within one frame of the last value report: require a continuation, not held, else revert
@@ -363,8 +370,8 @@ vote reverts and is not spent, so the members who have not voted can still forwa
 report for the same `refSlot`. Votes already spent on a bad report stay spent: with 5 members
 and a quorum of 3, two votes on a malformed report leave exactly three members, and votes split
 across several bad reports can leave fewer than the quorum. That `refSlot` is then unreachable,
-by design: the members move to the next slot (any `refSlot` above the pool's last one and not in
-the future is a new ballot for every member). Nothing was applied at the dead `refSlot`, so the
+by design: the members move to the next slot (any `refSlot` above the pool's last one, not in
+the future and not too old, is a new ballot for every member). Nothing was applied at the dead `refSlot`, so the
 next report is still the frame's value report and no frame is lost. A new member set
 (`setMembers`, through the timelock) also voids every open vote.
 
@@ -392,7 +399,7 @@ changes:
 
 | Check | Rule |
 |---|---|
-| `refSlot` | `> lastRefSlot` and `<= current slot` (computed from the immutable genesis time and slot length) |
+| `refSlot` | `> lastRefSlot`, `<= current slot` and at most `MAX_REPORT_AGE_SLOTS` = 900 slots old (computed from the immutable genesis time and slot length). The age limit applies to `submitReport` only: a held report can be confirmed at any age |
 | `clProcessedDepositsGwei` | Between the previous value and `totalDepositedGwei` |
 | `elReceivedWei` | `<= address(this).balance - accountedBalance` now |
 | Validator ids | Confirmed or invalid: only from `Predeposited`. Exited: only from `Staked` or `ExitRequested` (slashed validators exit without a request). Dropped exit: only from `ExitRequested`, and only `EXIT_REQUEST_TIMEOUT` after the request |
@@ -414,7 +421,7 @@ When a bound is broken:
 |---|---|---|
 | Rise above the maximum, and `elReceivedWei` covers the excess | **Applied, clamped.** The recognised `elReceivedWei` drops by the excess. The deferred part stays unaccounted and counts in a later report (`ReportApplied.deferredElWei`). Deferral stops at the maximum rise, so it can never turn an exit into a fake loss | Automatic |
 | Rise above the maximum from CL balances alone | **Held** (`ReportHeld`, reason `MAX_RISE`). Protocol rewards cannot grow CL balances that fast. Likely causes: a third-party top-up, or a bad oracle | Guardian or owner: `confirmHeldReport(report)` (the hash must match) or `rejectHeldReport()` |
-| Drop above the maximum | **Held** (reason `MAX_LOSS`) | Applied automatically by a later report, at least `LOSS_CONFIRM_SLOTS` (D13: 2 frames) after the first held `refSlot`, that still breaks the loss bound. Or the guardian or owner confirms early, or rejects |
+| Drop above the maximum | **Held** (reason `MAX_LOSS`) | Applied automatically by a later report, at least `LOSS_CONFIRM_SLOTS` (D13: 2 frames) after the first held `refSlot`, that still breaks the loss bound and exceeds the loss that opened the window by at most `MAX_LOSS_BPS` of the pool. A larger loss opens a new window. Or the guardian or owner confirms early, or rejects |
 
 While a report is held (`poolSummary().isReportHeld`, `heldReport()`):
 
@@ -427,7 +434,9 @@ While a report is held (`poolSummary().isReportHeld`, `heldReport()`):
   only the guardian or the owner can resolve the hold, and continuations wait:
   - If it passes the bounds, it is applied and the hold clears (the held report was a glitch).
   - If it breaks a bound again, it becomes the held report. The loss window still counts from
-    the first held `refSlot`.
+    the first held `refSlot`, unless the new loss exceeds the one that opened the window by more
+    than `MAX_LOSS_BPS` of the pool: then a new window opens. A loss that grows that fast every
+    frame waits for the guardian.
 
 The guardian (the 2-of-3 maintainers multisig) confirms a held report, together with the oracle
 quorum that submitted it (D17). The timelocked owner can also confirm, but only after its delay;
@@ -884,7 +893,8 @@ stateDiagram-v2
 | Function | `pauseDeposits` | `pauseReports` |
 |---|---|---|
 | `deposit`, `addValidators`, `predeposit`, `stake` | blocked | |
-| `submitReport` (accounting, finalization) | | blocked |
+| `submitReport` (accounting, finalization), `confirmHeldReport` | | blocked |
+| `rejectHeldReport` | open | open |
 | `requestWithdraw`, `claim` | **open** | **open** (new tickets wait for reports) |
 | `requestValidatorExits`, `requestPartialWithdrawal`, `triggerForcedExits` | **open** | **open** |
 | `proposeCommission` | open (an increase is timelocked anyway) | open |

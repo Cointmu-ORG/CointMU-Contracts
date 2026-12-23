@@ -88,12 +88,18 @@ library PoolConstants {
     /// (spec 5.3).
     uint64 internal constant FRAME_SLOTS = 225 * SLOTS_PER_EPOCH;
 
+    /// Oldest refSlot `submitReport` accepts, in slots before the current one (spec 5.5): 90 min
+    /// at 6 s slots. Far below one frame, so spacing in refSlots is spacing in real time, give
+    /// or take this much.
+    uint64 internal constant MAX_REPORT_AGE_SLOTS = 900;
+
     // Reasons of ReportHeld.
     bytes32 internal constant REASON_MAX_RISE = keccak256("MAX_RISE");
     bytes32 internal constant REASON_MAX_LOSS = keccak256("MAX_LOSS");
 
     // Checks of ReportOutOfBounds.
     bytes32 internal constant CHECK_REF_SLOT_IN_FUTURE = keccak256("REF_SLOT_IN_FUTURE");
+    bytes32 internal constant CHECK_REF_SLOT_TOO_OLD = keccak256("REF_SLOT_TOO_OLD");
     bytes32 internal constant CHECK_PROCESSED_DEPOSITS = keccak256("PROCESSED_DEPOSITS");
     bytes32 internal constant CHECK_EL_RECEIVED = keccak256("EL_RECEIVED");
     bytes32 internal constant CHECK_VALIDATOR_STATUS = keccak256("VALIDATOR_STATUS");
