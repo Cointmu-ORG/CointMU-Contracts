@@ -98,6 +98,9 @@ abstract contract StakingPoolStorage is IStakingPool {
         uint64 lossSeriesRefSlot;
         /// Loss that opened the series, rounded up to gwei.
         uint64 lossSeriesLossGwei;
+        /// refSlot of the first held loss since the last applied value report. Meaningful only
+        /// while lossSeriesRefSlot is set; a new series does not move it.
+        uint64 unresolvedLossRefSlot;
         // Withdrawal queue (spec 6).
         mapping(uint256 requestId => WithdrawalRequest) requests;
         mapping(address account => uint256[]) requestIdsOf;

@@ -109,6 +109,10 @@ library PoolConstants {
     uint256 internal constant LOSS_SERIES_DURATION = 10 days;
     /// Longest silence between two loss reports of one series.
     uint256 internal constant LOSS_SERIES_MAX_GAP = 3 days;
+    /// A loss reported this long after the first unresolved one applies, whatever its size and
+    /// whatever was reported or rejected in between, so finalization cannot stay blocked. Longer
+    /// than the 34 days a guardian can delay a steady series by rejecting and pausing (spec 5.5).
+    uint256 internal constant MAX_LOSS_UNRESOLVED = 42 days;
 
     // Reasons of ReportHeld.
     bytes32 internal constant REASON_MAX_LOSS = keccak256("MAX_LOSS");

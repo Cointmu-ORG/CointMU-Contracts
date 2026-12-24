@@ -123,7 +123,7 @@ interface IStakingPool {
         /// Value above the rise bound at the last report, in wei. Not part of totalAssets.
         uint256 unrecognisedAssets;
         /// True from the first held loss until a value report applies, also after a rejection.
-        /// Deposits revert meanwhile.
+        /// Deposits revert and no request finalizes meanwhile.
         bool isLossUnresolved;
     }
 
@@ -471,9 +471,10 @@ interface IStakingPool {
     function confirmHeldReport(OracleReport calldata report) external;
 
     /// @notice Discards the held report. Guardian or owner; open while reports are paused.
-    ///         Deposits stay closed until a value report applies. A loss of about the same size
-    ///         that the oracle keeps reporting for 10 days, with at most 3 days between reports,
-    ///         applies without a further hold.
+    ///         Deposits stay closed and no request finalizes until a value report applies. A loss
+    ///         of about the same size that the oracle keeps reporting for 10 days, with at most 3
+    ///         days between reports, applies without a further hold; so does any loss reported 42
+    ///         days after the first one.
     function rejectHeldReport() external;
 
     // ---------------------------------------------------------------------------------------

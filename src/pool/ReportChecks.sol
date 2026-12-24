@@ -69,7 +69,8 @@ library ReportChecks {
     ///         report is a value report: a rise above the bound applies up to the bound and
     ///         the rest stays unrecognised until later reports; a loss above the bound is held
     ///         unless it confirms an earlier held loss of about the same size, or losses of that
-    ///         size were reported for LOSS_SERIES_DURATION.
+    ///         size were reported for LOSS_SERIES_DURATION, or a loss has been unresolved for
+    ///         MAX_LOSS_UNRESOLVED.
     /// @dev Called only by submitReport. A held report also starts a new frame, so nothing but
     ///      the guardian, the owner or a fresh report one frame later resolves it.
     /// @return applies False when the report was held.
@@ -144,17 +145,28 @@ library ReportChecks {
             && uint256(r.refSlot - anchor) * secondsPerSlot <= PoolConstants.LOSS_SERIES_MAX_GAP;
         bool isConfirmingLoss =
             _isInLossWindow(l, loss, limit) && r.refSlot >= l.firstHeldRefSlot + l.params.lossConfirmSlots;
-        if (
-            isConfirmingLoss
-                || (isInSeries
-                    && uint256(r.refSlot - l.lossSeriesRefSlot) * secondsPerSlot >= PoolConstants.LOSS_SERIES_DURATION)
-        ) {
+        if (isConfirmingLoss || _isOverdue(l, r.refSlot, isInSeries, secondsPerSlot)) {
             emit IStakingPool.HeldReportConfirmed(r.refSlot, msg.sender);
             return true;
         }
+        if (l.lossSeriesRefSlot == 0) l.unresolvedLossRefSlot = r.refSlot;
         if (!isInSeries) (l.lossSeriesRefSlot, l.lossSeriesLossGwei) = (r.refSlot, _ceilGwei(loss));
         _hold(l, r, loss, limit);
         return false;
+    }
+
+    /// @dev True when the loss applies without a hold: its series, or the time since the first
+    ///      unresolved loss, is long enough.
+    function _isOverdue(StakingPoolStorage.Layout storage l, uint64 refSlot, bool isInSeries, uint256 secondsPerSlot)
+        private
+        view
+        returns (bool)
+    {
+        if (l.lossSeriesRefSlot == 0) return false;
+        uint256 unresolved = uint256(refSlot - l.unresolvedLossRefSlot) * secondsPerSlot;
+        if (unresolved >= PoolConstants.MAX_LOSS_UNRESOLVED) return true;
+        return
+            isInSeries && uint256(refSlot - l.lossSeriesRefSlot) * secondsPerSlot >= PoolConstants.LOSS_SERIES_DURATION;
     }
 
     /// @dev The loss window keeps counting from the loss that opened it; a much larger loss opens

@@ -474,17 +474,37 @@ While a report is held (`poolSummary().isReportHeld`, `heldReport()`):
 
 - `deposit` stays closed (`LossUnresolved`, `poolSummary().isLossUnresolved`) until a value report
   applies. Otherwise new users could pay the old price for a pool that has lost value.
+- No ticket finalizes either. Continuations still apply and move validator statuses, but skip
+  finalization. Otherwise leavers could be paid the old price, at the cost of those who stay.
 - The first loss above the bound opens a *series*. Rejections do not end it. If the oracle still
   reports the loss 10 days after the first report, that report applies without another hold. The
   loss may exceed the first one by at most `MAX_LOSS_BPS` of the pool; a larger one starts a new
   series.
 - A series ends when any value report applies, or when more than 3 days pass between two loss
   reports. So time without reports, such as a pause, does not count towards the 10 days.
+- 42 days after the first unresolved loss, the next loss report applies whatever its size. Growing
+  losses or sparse reports could otherwise restart the series for ever.
+
+So the block always ends. Any value report that applies ends it, and finalizes tickets in the same
+transaction, at the new price:
+
+| Next value report | Applies |
+|---|---|
+| No loss above the bound | At once |
+| Same loss, not rejected | After `LOSS_CONFIRM_SLOTS`, or when the guardian or owner confirms |
+| Same loss, rejected every time | 10 days after the first report |
+| Same loss, rejected, with every guardian pause used | At most about 34 days after the first report |
+| Growing or sparse loss reports | 42 days after the first report |
+
+Without any report nothing finalizes, blocked or not: that is the oracle silence of 5.4, or an owner
+pause.
 
 10 days is longer than the 7-day timelock: against a lying oracle, the owner replaces it within that
-time, or the guardian pauses reports, which ends the series. It is shorter than the 14-day cooldown
-between guardian pauses, so a guardian that rejects and pauses all it can delays a real loss by at
-most about 34 days, and by less once it is replaced (12.3).
+time, or the guardian pauses reports, which ends the series. 10 days is shorter than the 14-day
+cooldown between guardian pauses, so a guardian that rejects and pauses all it can delays a real
+loss by at most about 34 days, and by less once it is replaced (12.3). The 42 days give a lying
+oracle nothing new, since it could land any loss after 10. They do run on during an owner pause: if
+one lasts that long with a loss unresolved, replace a suspect oracle before unpausing.
 
 The guardian (the 2-of-3 maintainers multisig) confirms a held report, together with the oracle
 quorum that submitted it (D17). The timelocked owner can also confirm, but only after its delay;
@@ -1058,7 +1078,7 @@ keep working.
 | Oracle quorum | Confirm a front-run key | 31 CMU staked into a foreign validator | Vetted key limit; credential proofs (D15) | Until v1.1 |
 | Oracle quorum | Stop reporting | No finalization; withdrawals stall | Owner replaces the oracle (timelock) | Stall for the timelock delay (D3) |
 | Guardian | Confirm a fake held report together with a compromised oracle | Step change in price | Needs both to collude; owner replaces both | Collusion (D17) |
-| Guardian | Reject every report of a real loss | Leavers overpaid at the old price, if the oracle finalizes tickets meanwhile | Deposits stay closed; the loss applies after 10 days of reports (5.5) | The oracle should not raise `finalizeUpToRequestId` while a loss is unresolved |
+| Guardian | Reject every report of a real loss | Withdrawals wait | Deposits stay closed and nothing finalizes at the old price; the loss applies after 10 days of reports, 42 days at the latest (5.5) | Withdrawals wait at most that long |
 | Guardian | Pause deposits or reports, and cancel every timelock operation | Liveness only | The pause ends after 14 days, with a 14-day cooldown (12.1); the guardian cannot block its replacement, which ends the pause (12.3); withdrawal requests, claims and exits are never paused | Finalization stalls for up to 7 days after governance reacts, 14 at most, and the guardian can repeat it after the cooldown until it is replaced |
 | Proposer Safe | Replace the guardian, then schedule a malicious operation | Total loss | Each step waits 7 days, both are public (12.3) | Users have 14 days to leave |
 | Owner / timelock | Malicious upgrade or parameter change | Total loss | Delay of at least the worst-case withdrawal time, guardian cancels, public announcement (12.3) | Users who cannot exit within the delay |
