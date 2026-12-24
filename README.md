@@ -62,6 +62,8 @@ five external libraries: `ValidatorLogic`, `ExitLogic`, `ReportChecks`, `Withdra
      initializers.
   3. The timelock calls `UpgradeableBeacon.upgradeTo(newImplementation)`. Every pool switches at
      once; pool addresses, and so withdrawal credentials, do not change.
+- **Before the first release** the layout still changes in ways these rules forbid. Never upgrade a
+  test deployment of an older commit: deploy the system again.
 - **Layout rules.**
   - Only append fields to the end of `Layout`. Never reorder, remove or retype a field: another
     field's offset would move. One exception keeps every offset: a small field may go right

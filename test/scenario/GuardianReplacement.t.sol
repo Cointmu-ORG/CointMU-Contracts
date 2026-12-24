@@ -151,6 +151,63 @@ contract GuardianReplacementTest is ScenarioBase {
         vm.stopPrank();
     }
 
+    /// @dev A to B is proposed, then A to C runs: A to B is stale and must change nothing.
+    function test_replacement_staleAfterAnotherOneRan() public {
+        address other = makeAddr("otherGuardianSafe");
+        _propose();
+        vm.prank(proposer);
+        d.timelock.proposeGuardianReplacement(guardian, other, pools);
+        vm.warp(block.timestamp + TIMELOCK_DELAY);
+        vm.startPrank(proposer);
+        d.timelock.replaceGuardian(guardian, other, pools);
+        vm.expectRevert(abi.encodeWithSelector(StakingTimelock.InvalidGuardian.selector, guardian));
+        d.timelock.replaceGuardian(guardian, next, pools);
+        vm.stopPrank();
+        assertTrue(d.timelock.hasRole(d.timelock.CANCELLER_ROLE(), other));
+        assertFalse(d.timelock.hasRole(d.timelock.CANCELLER_ROLE(), next));
+        for (uint256 i; i < pools.length; ++i) {
+            assertEq(IStakingPool(pools[i]).guardian(), other);
+        }
+    }
+
+    /// @dev The same when the role moved through ordinary timelock operations.
+    function test_replacement_staleAfterTheRoleWasRevoked() public {
+        bytes32 cancellerRole = d.timelock.CANCELLER_ROLE();
+        _propose();
+        _governance(address(d.timelock), 0, abi.encodeCall(d.timelock.revokeRole, (cancellerRole, guardian)));
+        vm.prank(proposer);
+        vm.expectRevert(abi.encodeWithSelector(StakingTimelock.InvalidGuardian.selector, guardian));
+        d.timelock.replaceGuardian(guardian, next, pools);
+        assertFalse(d.timelock.hasRole(cancellerRole, next));
+    }
+
+    function test_replacement_runsUntilTheWindowEnds() public {
+        _propose();
+        vm.warp(block.timestamp + TIMELOCK_DELAY + d.timelock.REPLACEMENT_WINDOW() - 1);
+        _replace();
+        assertEq(pool.guardian(), next);
+    }
+
+    function test_replacement_expiresAndNeedsAFreshDelay() public {
+        bytes32 id = _propose();
+        uint256 expiresAt = block.timestamp + TIMELOCK_DELAY + 14 days;
+        vm.warp(expiresAt);
+        vm.prank(proposer);
+        vm.expectRevert(abi.encodeWithSelector(StakingTimelock.ReplacementExpired.selector, id, expiresAt));
+        d.timelock.replaceGuardian(guardian, next, pools);
+        assertEq(pool.guardian(), guardian);
+
+        assertEq(_propose(), id, "the same replacement can be proposed again");
+        vm.prank(proposer);
+        vm.expectRevert(
+            abi.encodeWithSelector(StakingTimelock.ReplacementNotReady.selector, id, expiresAt + TIMELOCK_DELAY)
+        );
+        d.timelock.replaceGuardian(guardian, next, pools);
+        vm.warp(expiresAt + TIMELOCK_DELAY);
+        _replace();
+        assertEq(pool.guardian(), next);
+    }
+
     function test_replacement_onlyProposerAndExecutor() public {
         _propose();
         vm.warp(block.timestamp + TIMELOCK_DELAY);

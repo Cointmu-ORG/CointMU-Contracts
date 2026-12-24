@@ -1008,7 +1008,11 @@ Mitigations for the chosen option:
   `proposeGuardianReplacement(old, new, pools)`, and after the normal delay the executor calls
   `replaceGuardian` with the same arguments. It is not a timelock operation, so `cancel` does not
   reach it; only the proposer can withdraw it. It moves the canceller role and sets the new guardian
-  in the listed pools. Pools left out need a normal `setRole` operation afterwards.
+  in the listed pools. It must run within 14 days of becoming ready, and only while `old` still
+  holds the canceller role, so an old proposal cannot undo a later one.
+- No contract keeps a default guardian: `createPool` takes one per pool. After a replacement, pools
+  not in the list need a normal `setRole` operation, and a `createPool` operation scheduled before it
+  still names the old guardian: cancel it and schedule it again.
 - The price: a compromised proposer can remove the guardian after 7 days and then push an upgrade
   nobody cancels, after 14 days in total. `GuardianReplacementProposed` is the alarm to watch.
 - Storage follows ERC-7201 namespaces.

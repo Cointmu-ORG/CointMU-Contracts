@@ -11,6 +11,10 @@ import {PoolConstants} from "../pool/PoolConstants.sol";
 ///         cancel any normal operation, its own replacement included. A replacement proposed here
 ///         waits the same delay but is not an operation, so `cancel` does not reach it.
 contract StakingTimelock is TimelockController {
+    /// @notice How long a replacement may run once it is ready. After that it needs a new proposal
+    ///         and a new delay.
+    uint256 public constant REPLACEMENT_WINDOW = 14 days;
+
     /// @notice Time from which a proposed replacement may run, by its id; 0 = not proposed.
     mapping(bytes32 replacementId => uint256) public replacementReadyAt;
 
@@ -28,6 +32,7 @@ contract StakingTimelock is TimelockController {
     error ReplacementAlreadyProposed(bytes32 replacementId);
     /// @notice `readyAt` is 0 if the replacement was never proposed.
     error ReplacementNotReady(bytes32 replacementId, uint256 readyAt);
+    error ReplacementExpired(bytes32 replacementId, uint256 expiredAt);
 
     constructor(uint256 minDelay, address[] memory proposers, address[] memory executors, address admin)
         TimelockController(minDelay, proposers, executors, admin)
@@ -43,8 +48,12 @@ contract StakingTimelock is TimelockController {
         if (newGuardian == address(0) || newGuardian == oldGuardian) revert InvalidGuardian(newGuardian);
         if (!hasRole(CANCELLER_ROLE, oldGuardian)) revert InvalidGuardian(oldGuardian);
         replacementId = hashReplacement(oldGuardian, newGuardian, pools);
-        if (replacementReadyAt[replacementId] != 0) revert ReplacementAlreadyProposed(replacementId);
-        uint256 readyAt = block.timestamp + getMinDelay();
+        uint256 readyAt = replacementReadyAt[replacementId];
+        // slither-disable-next-line timestamp (triaged in docs/static-analysis.md)
+        if (readyAt != 0 && block.timestamp < readyAt + REPLACEMENT_WINDOW) {
+            revert ReplacementAlreadyProposed(replacementId);
+        }
+        readyAt = block.timestamp + getMinDelay();
         replacementReadyAt[replacementId] = readyAt;
         emit GuardianReplacementProposed(replacementId, oldGuardian, newGuardian, pools, readyAt);
     }
@@ -56,8 +65,9 @@ contract StakingTimelock is TimelockController {
         emit GuardianReplacementCancelled(replacementId);
     }
 
-    /// @notice Runs a proposed replacement after the delay. Executor only. The old guardian loses
-    ///         the canceller role, and each pool ends the old guardian's pauses.
+    /// @notice Runs a proposed replacement after the delay, within REPLACEMENT_WINDOW. Executor
+    ///         only. The old guardian must still hold the canceller role; it loses the role, and
+    ///         each pool ends the old guardian's pauses.
     function replaceGuardian(address oldGuardian, address newGuardian, address[] calldata pools)
         external
         onlyRole(EXECUTOR_ROLE)
@@ -66,6 +76,11 @@ contract StakingTimelock is TimelockController {
         uint256 readyAt = replacementReadyAt[replacementId];
         // slither-disable-next-line timestamp (triaged in docs/static-analysis.md)
         if (readyAt == 0 || block.timestamp < readyAt) revert ReplacementNotReady(replacementId, readyAt);
+        uint256 expiresAt = readyAt + REPLACEMENT_WINDOW;
+        // slither-disable-next-line timestamp (triaged in docs/static-analysis.md)
+        if (block.timestamp >= expiresAt) revert ReplacementExpired(replacementId, expiresAt);
+        // Another replacement may have run since the proposal: this one is stale then.
+        if (!hasRole(CANCELLER_ROLE, oldGuardian)) revert InvalidGuardian(oldGuardian);
         delete replacementReadyAt[replacementId];
         _revokeRole(CANCELLER_ROLE, oldGuardian);
         _grantRole(CANCELLER_ROLE, newGuardian);
