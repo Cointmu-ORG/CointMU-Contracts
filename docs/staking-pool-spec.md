@@ -827,13 +827,14 @@ payee's shares like any user:
 
 ```mermaid
 sequenceDiagram
+    actor Y as Payee
     actor A as Anyone
     participant S as CommissionSplitter
     participant P as StakingPool
     P->>S: report mints commission shares to S
     P->>S: onCommissionMinted(operator, shares)
     S->>S: attribute: operator shares × bps / 10 000, treasury the rest
-    A->>S: requestRedeem(pool, payee)
+    Y->>S: requestRedeem(pool, payee)
     S->>P: requestWithdraw(shares attributed to payee)
     Note over P: ticket finalizes like any other (section 6)
     A->>S: claimRedeem(pool, requestId)
@@ -850,8 +851,10 @@ Rules:
   `onCommissionMinted` and as arguments.
 - `onCommissionMinted` only writes storage (its only call is `registry.isPool`), so it cannot
   revert for a registry pool. A revert there would block the pool's reports (12.5).
-- Anyone can call `requestRedeem`, `claimRedeem` and `release`. Each one can only move CMU along
-  the fixed path pool → splitter → payee, so open calls cost nothing but the caller's gas.
+- Only the payee can call `requestRedeem`: queued shares stop earning, so the moment is the payee's
+  choice. A payee must therefore be an account that can make calls, such as a Safe.
+- Anyone can call `claimRedeem` and `release`. Each one can only move CMU along the fixed path
+  pool → splitter → payee, so open calls cost nothing but the caller's gas.
 - The operator's part rounds down; the treasury gets the remainder, so no share is left
   unattributed. Invariant: per pool, the shares attributed to all payees plus the shares in the
   splitter's open requests equal the splitter's shares in that pool.
@@ -1095,7 +1098,7 @@ keep working.
 | Owner / timelock | Replace an operator to redirect commission they already earned | The old operator loses earned commission | Commission is attributed per report to the operator of that report; a replacement only affects later reports (9.1) | An operator replaced for misconduct also keeps what it earned before (no clawback) |
 | Owner / timelock | Create a pool with a commission recipient other than the splitter, by mistake or on purpose | Commission bypasses the operator/treasury split; a recipient whose hook reverts (or an EOA) blocks reports that mint commission | `createPool` refuses any recipient but the registry's own splitter (`InvalidCommissionRecipient`, 11), for pools created at deploy time and later | None at creation; a later change goes through the row below |
 | Owner / timelock | Point `commissionRecipient` at a contract whose `onCommissionMinted` reverts | Reports that mint commission revert; finalization stalls | Timelock delay; the splitter's hook only writes storage (9.1) | Stall until the owner sets a working recipient (timelock delay) |
-| Anyone | Call the splitter's open functions | Redeem commission early, or for another payee | CMU only moves pool → splitter → the payee the shares are attributed to; payees pull (9.1) | None known |
+| Anyone | Call the splitter's open functions | Move commission to another account | Only the payee starts a redemption; CMU only moves pool → splitter → the payee the shares are attributed to; payees pull (9.1) | None known |
 | Anyone | Call `onCommissionMinted` directly | Attribute shares the splitter never received | Only registry pools may call (`UnknownPool`) | None known |
 | Beacon chain | Slashing, penalties | Loss | Shared pro rata; no commission below the high-water mark; 32 CMU per validator | Inherent to staking |
 

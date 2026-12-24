@@ -61,12 +61,13 @@ contract CommissionSplitter is ICommissionSplitter {
     }
 
     // ---------------------------------------------------------------------------------------
-    // Anyone
+    // Redemption: the payee starts it, anyone may finish it
     // ---------------------------------------------------------------------------------------
 
     /// @inheritdoc ICommissionSplitter
     function requestRedeem(address pool, address payee) external returns (uint256 requestId, uint256 shares) {
         _checkPool(pool);
+        if (msg.sender != payee) revert Unauthorized(msg.sender);
         shares = commissionShares[pool][payee];
         commissionShares[pool][payee] = 0;
         requestId = IStakingPool(pool).requestWithdraw(shares);

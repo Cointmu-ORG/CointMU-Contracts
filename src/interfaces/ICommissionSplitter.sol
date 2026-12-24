@@ -81,11 +81,12 @@ interface ICommissionSplitter {
     function onCommissionMinted(address operator, uint256 shares) external;
 
     // ---------------------------------------------------------------------------------------
-    // Anyone
+    // Redemption: the payee starts it, anyone may finish it
     // ---------------------------------------------------------------------------------------
 
     /// @notice Queues all shares attributed to `payee` in `pool` for withdrawal
-    ///         (`pool.requestWithdraw`) and records the request as `payee`'s. Anyone can call.
+    ///         (`pool.requestWithdraw`) and records the request as `payee`'s. Only `payee` can
+    ///         call: queued shares stop earning, so when to redeem is the payee's choice.
     /// @dev Reverts with UnknownPool for addresses that are not registry pools, and with the
     ///      pool's ZeroAmount error when no shares are attributed to `payee` there.
     /// @return requestId The pool's withdrawal request id, owned by the splitter.

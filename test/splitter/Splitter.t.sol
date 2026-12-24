@@ -64,6 +64,7 @@ contract SplitterTest is RegistryFixture {
     function _finalizedRequest(address payee) internal returns (uint256 requestId, uint256 shares) {
         _stakedPool();
         _mintingReport();
+        vm.prank(payee);
         (requestId, shares) = splitter.requestRedeem(address(pool), payee);
         pool.exposed_finalizeUpTo(requestId);
     }
@@ -204,7 +205,7 @@ contract SplitterTest is RegistryFixture {
 
         vm.expectEmit(address(splitter));
         emit ICommissionSplitter.CommissionRedeemRequested(address(pool), operator, expectedId, attributed);
-        vm.prank(bob);
+        vm.prank(operator);
         (uint256 requestId, uint256 shares) = splitter.requestRedeem(address(pool), operator);
 
         assertEq(requestId, expectedId);
@@ -217,8 +218,23 @@ contract SplitterTest is RegistryFixture {
     }
 
     function test_requestRedeem_revertsWithNothingAttributed() public {
+        vm.prank(operator);
         vm.expectRevert(IStakingPool.ZeroAmount.selector);
         splitter.requestRedeem(address(pool), operator);
+    }
+
+    /// @dev Queued shares stop earning, so nobody else may queue them.
+    function test_requestRedeem_onlyThePayee() public {
+        _stakedPool();
+        _mintingReport();
+        uint256 attributed = splitter.commissionShares(address(pool), treasury);
+        address[2] memory callers = [bob, operator];
+        for (uint256 i; i < callers.length; ++i) {
+            vm.prank(callers[i]);
+            vm.expectRevert(abi.encodeWithSelector(ICommissionSplitter.Unauthorized.selector, callers[i]));
+            splitter.requestRedeem(address(pool), treasury);
+        }
+        assertEq(splitter.commissionShares(address(pool), treasury), attributed);
     }
 
     function test_requestRedeem_revertsForNonPool() public {
@@ -287,7 +303,9 @@ contract SplitterTest is RegistryFixture {
         splitter.setTreasury(rejecting);
         _stakedPool();
         _mintingReport();
+        vm.prank(operator);
         (uint256 opRequest,) = splitter.requestRedeem(address(pool), operator);
+        vm.prank(rejecting);
         (uint256 trRequest,) = splitter.requestRedeem(address(pool), rejecting);
         pool.exposed_finalizeUpTo(trRequest);
         (, uint256 opAssets) = splitter.claimRedeem(address(pool), opRequest);
