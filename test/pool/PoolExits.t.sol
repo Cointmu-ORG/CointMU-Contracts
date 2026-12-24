@@ -136,11 +136,12 @@ contract PoolExitsTest is PoolFixture {
     function test_exit_reRequestAllowed() public {
         uint256[] memory ids = _staked(1);
         _exit(operator, ids, FEE);
+        uint256 firstRequestAt = block.timestamp;
         vm.warp(block.timestamp + 1 hours);
         _exit(operator, ids, FEE);
 
         assertEq(requests.requestCount(), 2);
-        assertEq(pool.getValidator(0).updatedAt, block.timestamp, "timeout counts from the last request");
+        assertEq(pool.getValidator(0).updatedAt, firstRequestAt, "timeout counts from the first request");
         (,, uint32 exiting) = pool.exposed_validatorCounts();
         assertEq(exiting, 1);
 
@@ -154,6 +155,17 @@ contract PoolExitsTest is PoolFixture {
             )
         );
         pool.requestValidatorExits{value: FEE}(_one(1), FEE);
+    }
+
+    /// @dev A request sent just before the report must not move the timeout.
+    function test_exit_repeatRequestDoesNotBlockADroppedExit() public {
+        uint256[] memory ids = _staked(1);
+        _exit(operator, ids, FEE);
+        IStakingPool.OracleReport memory r = _reportAfter(_defaults().exitRequestTimeout);
+        r.droppedExitValidatorIds = ids;
+        _exit(operator, ids, FEE);
+        _submit(r);
+        assertEq(uint8(_status(0)), uint8(IStakingPool.ValidatorStatus.Staked));
     }
 
     function test_exit_rejectedRefundRevertsEverything() public {

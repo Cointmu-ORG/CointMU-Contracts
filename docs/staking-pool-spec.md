@@ -705,7 +705,8 @@ Rules:
    those staked less than `MIN_EXIT_AGE` ago (activation plus `SHARD_COMMITTEE_PERIOD`,
    256 epochs), and those still in the partial cooldown (rule 8). If a request is dropped
    anyway, the oracle reports the validator in `droppedExitValidatorIds` after
-   `EXIT_REQUEST_TIMEOUT`. It returns to `Staked`: it no longer counts as an exit in flight, so
+   `EXIT_REQUEST_TIMEOUT`, counted from the first request: a repeat request does not restart it.
+   It returns to `Staked`: it no longer counts as an exit in flight, so
    it counts towards the shortfall again and can be picked again
    (`test_forced_droppedExitCanBePickedAgain`). The pool does not expire an `ExitRequested`
    validator on its own: on-chain, a slow real exit (exit churn plus 256 epochs to withdrawable)

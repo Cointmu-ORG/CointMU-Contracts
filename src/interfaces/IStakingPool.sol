@@ -411,7 +411,7 @@ interface IStakingPool {
     /// @notice Requests full exits through EIP-7002. Operator or owner. msg.value pays the
     ///         request fees (never pool funds); the rest is refunded. ExitRequested validators may
     ///         be requested again (the beacon chain drops requests it cannot apply without
-    ///         reverting here).
+    ///         reverting here); EXIT_REQUEST_TIMEOUT still counts from the first request.
     /// @param maxFeePerRequest Highest fee per request the caller accepts.
     function requestValidatorExits(uint256[] calldata validatorIds, uint256 maxFeePerRequest) external payable;
 
