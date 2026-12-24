@@ -72,6 +72,10 @@ library PoolConstants {
     /// genesis 30M). 1 500 keys keep the worst case under half that cap.
     uint256 internal constant MAX_VETTED_KEY_LIMIT = 1500;
 
+    /// Highest MAX_REWARD_APR_BPS: 2 000 % a year. Full rewards with 64 validators, 6 s slots and
+    /// the mainnet preset are about 732 % a year, and they shrink as the stake grows.
+    uint256 internal constant MAX_REWARD_APR_BPS_CAP = 200_000;
+
     /// Most validator ids one report may list, all four lists together (spec 5.3). One id costs
     /// about 21 000 gas in a report (status read and write, pubkey read for the event), so
     /// 1 500 ids (~31.8M) cannot fit the 2^24 transaction gas cap; 300 keep the committee's

@@ -200,7 +200,7 @@ contract DeployDevnetTest is SystemContracts {
             forcedExitDelay: 3600, // D13 devnet: 1 h
             bufferTargetBps: 500, // D13 BUFFER_TARGET_BPS
             vettedKeyLimit: 16, // A10 devnet
-            maxRewardAprBps: 1500, // D13 MAX_REWARD_APR_BPS
+            maxRewardAprBps: 106_000, // D13 devnet: 1.5 x measured rewards
             maxLossBps: 500, // D13 MAX_LOSS_BPS
             maxReportGap: 604_800, // D13 MAX_REPORT_GAP: 7 days
             lossConfirmSlots: 14_400, // A5 LOSS_CONFIRM_SLOTS: 2 frames of 7 200 slots

@@ -13,7 +13,8 @@ struct PoolDefaults {
     uint16 bufferTargetBps;
     /// Most keys the operator may ever add.
     uint32 vettedKeyLimit;
-    uint16 maxRewardAprBps;
+    /// Above 10 000 on a small network, where rewards exceed the stake within a year.
+    uint32 maxRewardAprBps;
     uint16 maxLossBps;
     /// Longest time a single report's rise bound counts, in seconds.
     uint64 maxReportGap;

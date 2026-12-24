@@ -36,17 +36,17 @@ library ParameterLogic {
         }
     }
 
-    /// @dev Checks a parameter value: bps at most 10 000, durations and slot counts at most
-    ///      MAX_DURATION, the key limit at most MAX_VETTED_KEY_LIMIT, and the minimum deposit, report gap and
+    /// @dev Checks a parameter value: bps at most 10 000, the reward rate at most
+    ///      MAX_REWARD_APR_BPS_CAP, durations and slot counts at most MAX_DURATION, the
+    ///      key limit at most MAX_VETTED_KEY_LIMIT, and the minimum deposit, report gap and
     ///      forced-exit delay are not zero.
     function _validate(bytes32 parameter, uint256 value) private pure {
         uint256 max = 0;
         bool isZeroAllowed = true;
-        if (
-            parameter == PoolConstants.PARAM_BUFFER_TARGET_BPS || parameter == PoolConstants.PARAM_MAX_REWARD_APR_BPS
-                || parameter == PoolConstants.PARAM_MAX_LOSS_BPS
-        ) {
+        if (parameter == PoolConstants.PARAM_BUFFER_TARGET_BPS || parameter == PoolConstants.PARAM_MAX_LOSS_BPS) {
             max = PoolConstants.BPS;
+        } else if (parameter == PoolConstants.PARAM_MAX_REWARD_APR_BPS) {
+            max = PoolConstants.MAX_REWARD_APR_BPS_CAP;
         } else if (parameter == PoolConstants.PARAM_VETTED_KEY_LIMIT) {
             max = PoolConstants.MAX_VETTED_KEY_LIMIT;
         } else if (parameter == PoolConstants.PARAM_MIN_DEPOSIT) {
@@ -79,7 +79,7 @@ library ParameterLogic {
         } else if (parameter == PoolConstants.PARAM_VETTED_KEY_LIMIT) {
             (old, p.vettedKeyLimit) = (p.vettedKeyLimit, uint32(value));
         } else if (parameter == PoolConstants.PARAM_MAX_REWARD_APR_BPS) {
-            (old, p.maxRewardAprBps) = (p.maxRewardAprBps, uint16(value));
+            (old, p.maxRewardAprBps) = (p.maxRewardAprBps, uint32(value));
         } else if (parameter == PoolConstants.PARAM_MAX_LOSS_BPS) {
             (old, p.maxLossBps) = (p.maxLossBps, uint16(value));
         } else if (parameter == PoolConstants.PARAM_MAX_REPORT_GAP) {

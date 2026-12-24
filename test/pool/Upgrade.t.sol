@@ -399,7 +399,7 @@ contract UpgradeTest is SystemContracts {
             _word(35),
             uint256(d.commissionTimelock) | (uint256(d.forcedExitDelay) << 64) | (uint256(d.bufferTargetBps) << 128)
                 | (uint256(d.vettedKeyLimit) << 144) | (uint256(d.maxRewardAprBps) << 176)
-                | (uint256(d.maxLossBps) << 192),
+                | (uint256(d.maxLossBps) << 208),
             "params word 0"
         );
         assertEq(

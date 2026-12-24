@@ -238,6 +238,99 @@ contract PoolReportsTest is PoolFixture {
         assertEq(pool.poolSummary().unrecognisedAssets, 0);
     }
 
+    /// @dev Full rewards with 64 validators are about 732 % a year (64 / sqrt(stake in gwei) per
+    ///      epoch): one frame of them fits the devnet bound, and does not fit 100 % a year.
+    function test_report_smallNetworkRewardsFitTheDevnetBound() public {
+        _stakedPool();
+        IStakingPool.OracleReport memory r = _baseReport();
+        uint64 perFrame = uint64(uint256(96e9) * 64 * 225 / Math.sqrt(64 * 32e9));
+        vm.startPrank(owner);
+        pool.setParameter(keccak256("MAX_REWARD_APR_BPS"), 10_000);
+        r = _reportAfter(12 hours);
+        r.clBalanceGwei += perFrame;
+        vm.stopPrank();
+        _submit(r);
+        assertGt(pool.poolSummary().unrecognisedAssets, 0);
+
+        vm.prank(owner);
+        pool.setParameter(keccak256("MAX_REWARD_APR_BPS"), 106_000);
+        _submit(_reportAfter(12 hours)); // catches up
+        assertEq(pool.poolSummary().unrecognisedAssets, 0);
+        uint256 pre = pool.totalAssets();
+        r = _reportAfter(12 hours);
+        r.clBalanceGwei += perFrame;
+        _submit(r);
+        assertEq(pool.poolSummary().unrecognisedAssets, 0);
+        assertEq(pool.totalAssets(), pre + uint256(perFrame) * 1e9);
+    }
+
+    /// @dev Every holder leaves while the unrecognised value is many times totalAssets. Only the
+    ///      dead shares stay; the pool must keep working for whoever comes next.
+    function testFuzz_everyoneLeavesWithLargeUnrecognisedValue(uint256 topUpGwei, uint256 lossBps, bool isSwept)
+        public
+    {
+        topUpGwei = bound(topUpGwei, 200e9, 1_000_000e9);
+        _stakedPool();
+        _deposit(bob, 50 ether);
+        IStakingPool.OracleReport memory r = _reportAfter(1 days);
+        r.clBalanceGwei += uint64(topUpGwei);
+        _submit(r);
+        assertGt(pool.poolSummary().unrecognisedAssets, pool.totalAssets(), "large");
+
+        address[3] memory holders = [alice, bob, recipient];
+        uint256[3] memory tickets;
+        for (uint256 i; i < holders.length; ++i) {
+            uint256 shares = pool.sharesOf(holders[i]);
+            vm.prank(holders[i]);
+            tickets[i] = pool.requestWithdraw(shares);
+        }
+        // The validators exit: all of the balance, or just enough for the tickets, is swept.
+        uint64 cl = pool.exposed_clBalanceGwei();
+        uint64 swept = isSwept ? cl : uint64(200e9);
+        vm.deal(address(pool), address(pool).balance + uint256(swept) * 1e9);
+        r = _reportAfter(1 days);
+        (r.clBalanceGwei, r.elReceivedWei) = (cl - swept, uint256(swept) * 1e9);
+        r.finalizeUpToRequestId = tickets[2];
+        _submit(r);
+        _assertTerms();
+        assertLt(pool.totalAssets(), 2 ether, "only the dead shares' value is left");
+
+        bytes memory splitterCode = recipient.code;
+        vm.etch(recipient, ""); // the mock splitter cannot receive CMU, the real one can
+        for (uint256 i; i < holders.length; ++i) {
+            uint256 before = holders[i].balance;
+            vm.prank(holders[i]);
+            pool.claim(tickets[i]);
+            assertEq(holders[i].balance - before, pool.getWithdrawalRequest(tickets[i]).assets);
+        }
+        vm.etch(recipient, splitterCode);
+        _assertTerms();
+
+        // A newcomer gets a fair price, reports go on, also with a loss, and they can leave.
+        uint256 newShares = _deposit(bob, 10 ether);
+        assertApproxEqAbs(pool.convertToAssets(newShares), 10 ether, 1e6);
+        r = _reportAfter(1 days);
+        r.clBalanceGwei -= uint64(uint256(r.clBalanceGwei) * bound(lossBps, 0, 9000) / 10_000);
+        _submit(r);
+        _assertTerms();
+        vm.prank(bob);
+        uint256 last = pool.requestWithdraw(newShares);
+        r = _reportAfter(1 days);
+        r.finalizeUpToRequestId = last;
+        _submit(r);
+        vm.prank(bob);
+        pool.claim(last);
+        _assertTerms();
+    }
+
+    /// @dev totalAssets reverts if it underflows; nothing is in flight in this fixture.
+    function _assertTerms() internal view {
+        IStakingPool.PoolSummary memory s = pool.poolSummary();
+        assertEq(s.totalAssets + s.unrecognisedAssets, s.bufferedAssets + uint256(s.clBalanceGwei) * 1e9);
+        assertGt(s.totalAssets, 0);
+        assertFalse(s.isReportHeld);
+    }
+
     function test_report_heldLossKeepsUnrecognisedValueUntilApplied() public {
         _stakedPool();
         IStakingPool.OracleReport memory r = _reportAfter(1 days);

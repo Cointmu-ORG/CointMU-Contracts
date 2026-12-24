@@ -136,6 +136,10 @@ contract DeployDevnet is Script {
         cfg.defaults = _devnetDefaults();
     }
 
+    /// @dev 1.5 times the consensus rewards measured with 64 validators: 706 % a year over 18 h
+    ///      without an outage, 2026-12-23 (spec 5.5). Lower it as the stake grows.
+    uint32 internal constant MAX_REWARD_APR_BPS = 106_000;
+
     /// @notice D13 values with the devnet's one-hour commission timelock (D2) and forced exit
     ///         delay; vetted key limit 16 (A10); exit timings per plan A5 with 6 s slots.
     function _devnetDefaults() internal pure returns (PoolDefaults memory) {
@@ -144,7 +148,7 @@ contract DeployDevnet is Script {
             forcedExitDelay: 1 hours,
             bufferTargetBps: 500,
             vettedKeyLimit: 16,
-            maxRewardAprBps: 1500,
+            maxRewardAprBps: MAX_REWARD_APR_BPS,
             maxLossBps: 500,
             maxReportGap: 7 days,
             lossConfirmSlots: 2 * PoolConstants.FRAME_SLOTS,

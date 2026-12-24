@@ -410,10 +410,24 @@ changes:
 
 | Bound | Formula | Value (D13, to revisit after the rehearsal) |
 |---|---|---|
-| Maximum rise | `pre × MAX_REWARD_APR_BPS × min(Δt, MAX_REPORT_GAP) / (10 000 × 365 days)` | 1500 bps a year (15 %). `MAX_REPORT_GAP` 7 days, so a long silence cannot unlock a big jump |
+| Maximum rise | `pre × MAX_REWARD_APR_BPS × min(Δt, MAX_REPORT_GAP) / (10 000 × 365 days)` | 1500 bps a year (15 %); devnet 106 000 bps (1 060 %), see below. At most 200 000. `MAX_REPORT_GAP` 7 days, so a long silence cannot unlock a big jump |
 | Maximum drop | `pre × MAX_LOSS_BPS / 10 000`, per report | 500 bps (5 %) |
 
-Real staking yield is a few percent a year, so 15 % leaves room for fee and MEV spikes. A 5 %
+On a large network staking yields a few percent a year, so 15 % leaves room for fee and MEV spikes.
+On a small one it is far higher: consensus rewards per CMU grow with 1 / √(total stake), and faster
+slots multiply them. With 64 validators and 6 s slots the devnet paid 706 % a year (measured over
+18 h on 2026-12-23; the formula gives at most 732 %). The devnet bound is 1.5 times that. A bound below
+the real rate does not stop reports, but rewards pile up as unrecognised value and leavers miss them.
+The price of the high bound is a weaker limit on a dishonest oracle: up to 1.45 % per frame, and 20 %
+after a 7-day gap, against 0.02 % and 0.29 % at 1500 bps. Lower it through the timelock as the total
+stake grows.
+
+**Monitoring.** Watch `unrecognisedAssets` in `ReportApplied` in both directions. A rise is a
+top-up, a false report, or a bound that is too low. A fall is either normal recognition or a loss,
+and a loss it absorbs holds nothing and leaves `rewards` at zero or above. So alert when `rewards`
+plus the change in `unrecognisedAssets` since the last report is negative: that is the real loss.
+
+A 5 %
 drop in one frame means correlated slashing of a large part of the pool; ordinary offline
 penalties are far smaller.
 
@@ -999,7 +1013,7 @@ keep working.
 | Screen | Calls | Events |
 |---|---|---|
 | Pool list | `registry.getPools(offset, limit)`; filter `Delisted` | `PoolCreated`, `PoolStatusChanged` |
-| Pool detail | `pool.poolSummary()` (show a banner when `isReportHeld`); `pool.getValidators(offset, limit)` | `ReportApplied`: share price after each report = `totalAssets / totalShares`; APR from two reports' prices and timestamps. `ReportHeld`, `HeldReportConfirmed`, `HeldReportRejected` |
+| Pool detail | `pool.poolSummary()` (show a banner when `isReportHeld`); `pool.getValidators(offset, limit)` | `ReportApplied`: share price after each report = `totalAssets / totalShares`; APR from two reports' prices and timestamps. `unrecognisedAssets` (also in `poolSummary()`): show it apart, as value not yet in the share price. `ReportHeld`, `HeldReportConfirmed`, `HeldReportRejected` |
 | My position | `pool.positionOf(account)`: shares, value, cost basis, pending shares, claimable | |
 | Estimated rewards | Earned so far = `assets - costBasis` (negative after losses); projected = `assets × APR` from `ReportApplied` | `ReportApplied` |
 | Pending withdrawals | `pool.withdrawalRequestIdsOf(account, offset, limit)`; `getWithdrawalRequest(id)`; `lastFinalizedRequestId()`; `lastFinalizedCumulativeMaxAssets()`; `forcedExitEligibleAt()`. For a "speed up" button: `forcedExitCount()` and `exitRequestFee()` (the cost is `count × fee`, paid by the user) | `WithdrawalRequested`, `WithdrawalFinalized`, `WithdrawalClaimed` |
@@ -1074,7 +1088,7 @@ Decided by the maintainers on **2026-12-06**.
 | D10 | Execution-layer fee recipient | Operators set the pool address as fee recipient; the oracle flags blocks that pay elsewhere | Fees go to the pool only if the operator configures it; not enforceable on-chain |
 | D11 | ABI package name | `@cointmu/contracts-abi` on npm. The maintainers must create the npm organization `cointmu` first | Section 14 |
 | D12 | License and source verification | **Decided 2026-12-06: MIT**, applied now (`LICENSE`, SPDX `MIT`; the repo is public). Explorer verification at deployment, once the explorer supports it | Public source helps users trust the pool |
-| D13 | Report frame, bounds and exit timings | Keep the values below for now. **To revisit after the rehearsal** (section 18). Frame 225 epochs; `MAX_REWARD_APR_BPS` 1500; `MAX_REPORT_GAP` 7 days; `MAX_LOSS_BPS` 500; `LOSS_CONFIRM_SLOTS` 2 frames; `BUFFER_TARGET_BPS` 500; `forcedExitDelay` 3 days (devnet 1 h); `MIN_EXIT_AGE` activation + 256 epochs; `EXIT_REQUEST_TIMEOUT` 1 frame after the expected exit epoch; `seedAssets` 1 CMU; `virtualShares` 10**3 | Tighter bounds are safer against the oracle but hold more real events |
+| D13 | Report frame, bounds and exit timings | Keep the values below for now. **To revisit after the rehearsal** (section 18). Frame 225 epochs; `MAX_REWARD_APR_BPS` 1500 (devnet 106 000, 1.5 times measured rewards); `MAX_REPORT_GAP` 7 days; `MAX_LOSS_BPS` 500; `LOSS_CONFIRM_SLOTS` 2 frames; `BUFFER_TARGET_BPS` 500; `forcedExitDelay` 3 days (devnet 1 h); `MIN_EXIT_AGE` activation + 256 epochs; `EXIT_REQUEST_TIMEOUT` 1 frame after the expected exit epoch; `seedAssets` 1 CMU; `virtualShares` 10**3 | Tighter bounds are safer against the oracle but hold more real events |
 | D14 | High-water mark for commission | Yes | Operator does not earn commission on recovering its own losses |
 | D15 | Proofs against beacon roots (EIP-4788) | v1: oracle plus bounds. v1.1: credential and slashed/exit proofs. Optimistic balance challenges are decided after v1 | Section 5.7: less trust, against gas, fork maintenance and prover infrastructure |
 | D16 | Fee reimbursement for forced exits | None: the caller pays from `msg.value` | A reimbursement would open a drain path on the pool |
