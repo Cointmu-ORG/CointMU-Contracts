@@ -124,6 +124,7 @@ abstract contract PoolReports is PoolWithdrawals {
         _finalizeUpTo(r.finalizeUpToRequestId);
         // After finalization too: the rewards a ticket forfeits lift the price of the other shares.
         uint256 price = _sharePriceCeil();
+        // slither-disable-next-line timestamp (triaged in docs/static-analysis.md)
         if (price > l.highWaterMark) l.highWaterMark = price;
         emit ReportApplied(
             r.refSlot, r.clBalanceGwei, a.rewards, commissionShares, a.unrecognised, _totalAssets(), l.totalShares

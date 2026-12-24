@@ -39,6 +39,7 @@ docs/static-analysis.md)`, and the reason is in this table. No detector is turne
 | `calls-loop` | `StakingTimelock.replaceGuardian` | One `setRole` call per pool, in a list the proposer fixed when it proposed the replacement. A revert undoes the whole replacement; the proposer can propose another list. |
 | `timestamp` | `StakingTimelock.proposeGuardianReplacement`, `replaceGuardian` (timelock delay, 14-day window), `PoolShares._areDepositsPaused`, `_areReportsPaused`, `PoolGovernance._guardianPauseEnd` (14-day guardian pause and cooldown), `PoolWithdrawals.requestWithdraw` (7-day early-exit window) | The limits are days long; a validator can shift a block by seconds at most. |
 | `timestamp` | `StakingPoolRegistry.isPool` | False positive: the comparison is on the listing status enum; `createdAt` shares its storage slot. |
+| `timestamp` | `PoolReports._applyReport` | False positive: the comparison is between the share price and the high-water mark; no time is involved. |
 | `timestamp` | `ExitLogic.selectForcedExits` (`MIN_EXIT_AGE`, partial cooldown of 9 216 slots), `PoolExits._forcedExitCount` (`forcedExitDelay`), `PoolGovernance.applyCommission` (commission timelock), `ValidatorLogic.checkUpdates` (`EXIT_REQUEST_TIMEOUT`) | Delays of hours to days (devnet 1 h, D13). A proposer can move `block.timestamp` by a few seconds at most, which changes nothing that matters at that scale. |
 
 ## Informational (do not fail CI)
