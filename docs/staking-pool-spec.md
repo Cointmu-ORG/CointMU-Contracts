@@ -780,6 +780,7 @@ Trade-offs against 0x01, the alternative:
   - An increase waits `commissionTimelock()`: 7 days, at least the worst-case withdrawal time,
     so users can leave first; devnet: 1 h (D2). Then anyone calls `applyCommission()`.
   - The owner can `cancelCommission()`.
+  - Replacing the operator cancels a pending increase: the new operator proposes again and waits.
 - **Recipient** (D9): the commission splitter (9.1), for every pool.
 
 ### 9.1 Commission splitter (D9)

@@ -509,7 +509,8 @@ interface IStakingPool {
     /// @notice Replaces the operator, oracle or guardian. Owner only.
     /// @param role keccak256 of "OPERATOR", "ORACLE" or "GUARDIAN". A new guardian ends the old
     ///        one's pauses and starts without a cooldown.
-    /// @dev A new operator earns commission from the next report on. Commission minted before
+    /// @dev A new operator also cancels the old one's pending commission increase, and earns
+    ///      commission from the next report on. Commission minted before
     ///      stays attributed to the old operator in the splitter (spec 9.1); nothing to settle.
     function setRole(bytes32 role, address account) external;
 

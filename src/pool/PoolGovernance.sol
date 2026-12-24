@@ -52,6 +52,8 @@ abstract contract PoolGovernance is PoolExits {
         address old = address(0);
         if (role == PoolConstants.ROLE_OPERATOR) {
             (old, l.operator) = (l.operator, account);
+            // The old operator's proposal ends with its role.
+            if (l.pendingCommissionEta != 0) _cancelCommission(l);
         } else if (role == PoolConstants.ROLE_ORACLE) {
             (old, l.oracle) = (l.oracle, account);
         } else if (role == PoolConstants.ROLE_GUARDIAN) {
@@ -113,9 +115,7 @@ abstract contract PoolGovernance is PoolExits {
         _onlyOwner();
         Layout storage l = _layout();
         if (l.pendingCommissionEta == 0) revert NoPendingCommission();
-        emit CommissionChangeCancelled(l.pendingCommissionBps);
-        l.pendingCommissionBps = 0;
-        l.pendingCommissionEta = 0;
+        _cancelCommission(l);
     }
 
     /// @dev End of a pause the guardian starts now. Reverts while the last one runs, so it cannot
@@ -135,6 +135,12 @@ abstract contract PoolGovernance is PoolExits {
 
     function _onlyOwner() internal view {
         if (msg.sender != _layout().owner) revert Unauthorized(msg.sender);
+    }
+
+    function _cancelCommission(Layout storage l) private {
+        emit CommissionChangeCancelled(l.pendingCommissionBps);
+        l.pendingCommissionBps = 0;
+        l.pendingCommissionEta = 0;
     }
 
     function _setCommission(Layout storage l, uint16 newBps) private {

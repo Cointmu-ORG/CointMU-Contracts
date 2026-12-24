@@ -265,6 +265,32 @@ contract PoolGovernanceTest is PoolFixture {
         assertEq(pendingBps, 0);
     }
 
+    /// @dev The new operator must propose again and wait the whole delay.
+    function test_commission_operatorChangeCancelsPendingIncrease() public {
+        vm.prank(operator);
+        pool.proposeCommission(1500);
+        vm.expectEmit(false, false, false, true, address(pool));
+        emit IStakingPool.CommissionChangeCancelled(1500);
+        vm.prank(owner);
+        pool.setRole(keccak256("OPERATOR"), alice);
+
+        vm.warp(block.timestamp + 7 days);
+        vm.expectRevert(IStakingPool.NoPendingCommission.selector);
+        pool.applyCommission();
+        assertEq(pool.commissionBps(), 1000);
+    }
+
+    function test_commission_otherRoleChangesKeepPendingIncrease() public {
+        vm.prank(operator);
+        pool.proposeCommission(1500);
+        vm.startPrank(owner);
+        pool.setRole(keccak256("ORACLE"), alice);
+        pool.setRole(keccak256("GUARDIAN"), alice);
+        vm.stopPrank();
+        (uint16 pendingBps,) = pool.pendingCommission();
+        assertEq(pendingBps, 1500);
+    }
+
     function test_commission_decreaseClearsPendingIncrease() public {
         vm.prank(operator);
         pool.proposeCommission(1500);
