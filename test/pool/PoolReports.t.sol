@@ -566,6 +566,36 @@ contract PoolReportsTest is PoolFixture {
         assertLt(pool.exposed_sharePriceCeil(), mark);
     }
 
+    /// @dev A waiting ticket stops earning; finalizing it hands its rewards to the other shares.
+    ///      That higher price is a peak like any other: climbing back to it is free.
+    function test_highWaterMark_includesThePriceAfterFinalization() public {
+        _stakedPool();
+        pool.exposed_setParams(_longGapDefaults());
+        uint256 half = pool.sharesOf(alice) / 2;
+        vm.prank(alice);
+        uint256 id = pool.requestWithdraw(half);
+
+        IStakingPool.OracleReport memory r = _reportAfter(100 days);
+        r.clBalanceGwei = 40e9; // an exit pays 60 CMU into the pool, 4 of them rewards
+        r.elReceivedWei = 60 ether;
+        vm.deal(address(pool), address(pool).balance + 60 ether);
+        r.finalizeUpToRequestId = id;
+        _submit(r);
+        assertEq(pool.lastFinalizedRequestId(), id);
+        uint256 peak = pool.exposed_sharePriceCeil();
+        assertEq(pool.highWaterMark(), peak);
+
+        r = _reportAfter(1 days);
+        r.clBalanceGwei = 38.5e9;
+        _submit(r);
+        uint256 before = pool.sharesOf(recipient);
+        r = _reportAfter(100 days);
+        r.clBalanceGwei = 39.9e9; // still below the peak
+        _submit(r);
+        assertLt(pool.exposed_sharePriceCeil(), peak);
+        assertEq(pool.sharesOf(recipient), before, "no commission below the peak");
+    }
+
     // ---------------------------------------------------------------------------------------
     // Finalization through reports
     // ---------------------------------------------------------------------------------------

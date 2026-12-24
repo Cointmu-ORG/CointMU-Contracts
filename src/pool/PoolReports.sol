@@ -122,6 +122,9 @@ abstract contract PoolReports is PoolWithdrawals {
         uint256 commissionShares = _chargeCommission(a);
         _applyValidatorUpdates(r);
         _finalizeUpTo(r.finalizeUpToRequestId);
+        // After finalization too: the rewards a ticket forfeits lift the price of the other shares.
+        uint256 price = _sharePriceCeil();
+        if (price > l.highWaterMark) l.highWaterMark = price;
         emit ReportApplied(
             r.refSlot, r.clBalanceGwei, a.rewards, commissionShares, a.unrecognised, _totalAssets(), l.totalShares
         );
@@ -132,8 +135,8 @@ abstract contract PoolReports is PoolWithdrawals {
         }
     }
 
-    /// @dev Mints commission shares for rewards above the high-water mark, then raises the mark
-    ///      to the new price if it is higher. The splitter hook runs at the end of _applyReport.
+    /// @dev Mints commission shares for rewards above the high-water mark. _applyReport raises the
+    ///      mark and calls the splitter hook afterwards.
     function _chargeCommission(ReportChecks.Assessment memory a) internal returns (uint256 shares) {
         Layout storage l = _layout();
         if (a.rewards > 0) {
@@ -144,7 +147,5 @@ abstract contract PoolReports is PoolWithdrawals {
             if (commission > 0) shares = ReportMath.commissionShares(commission, a.post, sharesPlusVirtual);
         }
         if (shares > 0) _mint(l.commissionRecipient, shares);
-        uint256 price = _sharePriceCeil();
-        if (price > l.highWaterMark) l.highWaterMark = price;
     }
 }

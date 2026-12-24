@@ -60,6 +60,7 @@ contract PoolHandler is HandlerBase {
     bool public ghostClaimAboveTicket;
     bool public ghostCommissionBelowMark;
     bool public ghostHighWaterMarkDropped;
+    bool public ghostPriceAboveMark;
     uint256 public appliedReports;
     uint256 public claims;
     uint256 public commissionMints;
@@ -158,6 +159,7 @@ contract PoolHandler is HandlerBase {
 
         uint256 markAfter = pool.highWaterMark();
         if (markAfter < markBefore) ghostHighWaterMarkDropped = true;
+        if (pool.exposed_sharePriceCeil() > markAfter) ghostPriceAboveMark = true;
         if (pool.sharesOf(recipient) > recipientBefore && pool.exposed_sharePriceCeil() < markBefore) {
             ghostCommissionBelowMark = true;
         }

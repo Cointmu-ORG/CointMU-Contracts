@@ -347,9 +347,10 @@ sequenceDiagram
         P->>P: hold and stop, unless it confirms an earlier held loss
     end
     P->>P: apply clBalance, processedDeposits, accountedBalance += elReceived
-    P->>P: mint commission shares if rewards push price above the high-water mark, raise the mark
+    P->>P: mint commission shares if rewards push price above the high-water mark
     P->>P: validator status updates (confirmed / invalid / exited / dropped)
-    P->>P: finalize tickets <= finalizeUpToRequestId while buffer covers them
+    P->>P: finalize tickets <= finalizeUpToRequestId while buffer covers them, unless a loss is unresolved
+    P->>P: raise the high-water mark to the new price if that is higher
     P-->>O: emit ReportApplied(...), ValidatorConfirmed/Exited, WithdrawalFinalized...
     P->>P: last, if minted: splitter.onCommissionMinted(operator, shares) (9.1, 12.2)
 ```
@@ -768,7 +769,8 @@ Trade-offs against 0x01, the alternative:
   (10 %)** (D2): the value the owner passes to `createPool` unless there is a reason not to.
 - **High-water mark** (D14): commission is charged only on the part of the rewards that
   lifts the share price above its previous peak (`highWaterMark()`). After a slashing loss,
-  rewards first rebuild the old price, without commission.
+  rewards first rebuild the old price, without commission. The mark is taken at the end of every
+  report, after finalization: the rewards a finalized ticket gives up lift the price too.
 - Paid by minting new shares to `commissionRecipient()`: no CMU moves. The recipient exits
   through the normal queue.
 - **Cap:** `maxCommissionBps()`, immutable per pool, set at creation from a registry-wide

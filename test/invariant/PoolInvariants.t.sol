@@ -73,6 +73,7 @@ contract PoolInvariantsTest is PoolFixture {
     function invariant_commissionOnlyAboveHighWaterMark() public view {
         assertFalse(handler.ghostHighWaterMarkDropped(), "high-water mark decreased");
         assertFalse(handler.ghostCommissionBelowMark(), "commission minted below the mark");
+        assertFalse(handler.ghostPriceAboveMark(), "a report left the price above the mark");
         assertEq(pool.highWaterMark(), handler.ghostMaxHighWaterMark());
     }
 }
