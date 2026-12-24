@@ -69,7 +69,7 @@ library ReportChecks {
     ///         report is a value report: a rise above the bound applies up to the bound and
     ///         the rest stays unrecognised until later reports; a loss above the bound is held
     ///         unless it confirms an earlier held loss of about the same size, or losses of that
-    ///         size were reported for LOSS_SERIES_DURATION, or a loss has been unresolved for
+    ///         size were reported for LOSS_SERIES_DURATION, or losses of any size were reported for
     ///         MAX_LOSS_UNRESOLVED.
     /// @dev Called only by submitReport. A held report also starts a new frame, so nothing but
     ///      the guardian, the owner or a fresh report one frame later resolves it.
@@ -139,32 +139,42 @@ library ReportChecks {
         uint256 limit = ReportMath.maxLoss(a.pre, l.params.maxLossBps);
         if (loss <= limit) return true;
 
+        uint256 gap = uint256(r.refSlot - anchor) * secondsPerSlot;
+        l.lossReportedSeconds = _reportedSeconds(l, gap);
         // Rejections clear the hold but not the series. A long silence ends it: time in which
         // nobody reported the loss, such as a pause, does not count.
         bool isInSeries = l.lossSeriesRefSlot != 0 && _isAboutAsLarge(loss, l.lossSeriesLossGwei, limit)
-            && uint256(r.refSlot - anchor) * secondsPerSlot <= PoolConstants.LOSS_SERIES_MAX_GAP;
+            && gap <= PoolConstants.LOSS_SERIES_MAX_GAP;
         bool isConfirmingLoss =
             _isInLossWindow(l, loss, limit) && r.refSlot >= l.firstHeldRefSlot + l.params.lossConfirmSlots;
         if (isConfirmingLoss || _isOverdue(l, r.refSlot, isInSeries, secondsPerSlot)) {
             emit IStakingPool.HeldReportConfirmed(r.refSlot, msg.sender);
             return true;
         }
-        if (l.lossSeriesRefSlot == 0) l.unresolvedLossRefSlot = r.refSlot;
         if (!isInSeries) (l.lossSeriesRefSlot, l.lossSeriesLossGwei) = (r.refSlot, _ceilGwei(loss));
         _hold(l, r, loss, limit);
         return false;
     }
 
-    /// @dev True when the loss applies without a hold: its series, or the time since the first
-    ///      unresolved loss, is long enough.
+    /// @dev Time for which the current oracle has reported losses since the last applied value
+    ///      report. Silence adds MAX_COUNTED_LOSS_GAP at most, so the guardian gets a hold to
+    ///      reject after it; it adds something, so reports far apart cannot block for ever.
+    /// @param gap Seconds since the previous loss report. Ignored for the first one.
+    function _reportedSeconds(StakingPoolStorage.Layout storage l, uint256 gap) private view returns (uint64) {
+        // A new oracle clears lossSeriesLossGwei, which no open series has at 0.
+        if (l.lossSeriesRefSlot == 0 || l.lossSeriesLossGwei == 0) return 0;
+        return l.lossReportedSeconds + Math.min(gap, PoolConstants.MAX_COUNTED_LOSS_GAP).toUint64();
+    }
+
+    /// @dev True when the loss applies without a hold: its series, or the time for which losses
+    ///      were reported, is long enough.
     function _isOverdue(StakingPoolStorage.Layout storage l, uint64 refSlot, bool isInSeries, uint256 secondsPerSlot)
         private
         view
         returns (bool)
     {
         if (l.lossSeriesRefSlot == 0) return false;
-        uint256 unresolved = uint256(refSlot - l.unresolvedLossRefSlot) * secondsPerSlot;
-        if (unresolved >= PoolConstants.MAX_LOSS_UNRESOLVED) return true;
+        if (l.lossReportedSeconds >= PoolConstants.MAX_LOSS_UNRESOLVED) return true;
         return
             isInSeries && uint256(refSlot - l.lossSeriesRefSlot) * secondsPerSlot >= PoolConstants.LOSS_SERIES_DURATION;
     }

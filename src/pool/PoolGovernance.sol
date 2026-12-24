@@ -56,6 +56,10 @@ abstract contract PoolGovernance is PoolExits {
             if (l.pendingCommissionEta != 0) _cancelCommission(l);
         } else if (role == PoolConstants.ROLE_ORACLE) {
             (old, l.oracle) = (l.oracle, account);
+            // Losses the old oracle reported count for nothing now: the next one gets a hold and
+            // clocks of its own. An unresolved loss stays unresolved. Also when `account` is the
+            // same committee with new members (spec 5.4).
+            (l.firstHeldLossGwei, l.lossSeriesLossGwei) = (0, 0);
         } else if (role == PoolConstants.ROLE_GUARDIAN) {
             (old, l.guardian) = (l.guardian, account);
             // The old guardian's pauses end with it, and the new one starts without a cooldown.

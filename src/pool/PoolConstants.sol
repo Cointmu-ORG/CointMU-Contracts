@@ -118,10 +118,13 @@ library PoolConstants {
     uint256 internal constant LOSS_SERIES_DURATION = 10 days;
     /// Longest silence between two loss reports of one series.
     uint256 internal constant LOSS_SERIES_MAX_GAP = 3 days;
-    /// A loss reported this long after the first unresolved one applies, whatever its size and
-    /// whatever was reported or rejected in between, so finalization cannot stay blocked. Longer
-    /// than the 34 days a guardian can delay a steady series by rejecting and pausing (spec 5.5).
+    /// Once one oracle has reported losses for this long, the next one applies whatever its size and
+    /// whatever was rejected in between, so finalization cannot stay blocked. Longer than the 34
+    /// days a guardian can delay a steady series by rejecting and pausing (spec 5.5).
     uint256 internal constant MAX_LOSS_UNRESOLVED = 42 days;
+    /// Most that one gap between loss reports adds to that time: silence gives no way to skip the
+    /// hold. Not the MAX_REPORT_GAP parameter, which could be set too low for the time to run.
+    uint256 internal constant MAX_COUNTED_LOSS_GAP = 7 days;
 
     // Reasons of ReportHeld.
     bytes32 internal constant REASON_MAX_LOSS = keccak256("MAX_LOSS");

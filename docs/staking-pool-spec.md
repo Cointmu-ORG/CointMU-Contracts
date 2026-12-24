@@ -378,6 +378,13 @@ the future and not too old, is a new ballot for every member). Nothing was appli
 next report is still the frame's value report and no frame is lost. A new member set
 (`setMembers`, through the timelock) also voids every open vote.
 
+**Replacing dishonest members.** The committee keeps its address, so its pools do not see
+`setMembers`: a held loss, a series and the counted days (5.5) reported by the old members still
+count for the new ones. When members are replaced because they reported a false loss, the owner must
+put `setMembers` and `setRole(ORACLE, committee)`, once for each pool of the committee, into **one**
+timelock batch. `setRole` restarts the clocks also when the address stays the same. A routine member
+change does not need this; it would only delay a real loss. The contracts do not enforce it.
+
 What a dishonest or compromised oracle (quorum) can do, and what limits it:
 
 | Attack | Effect | Limit |
@@ -483,11 +490,17 @@ While a report is held (`poolSummary().isReportHeld`, `heldReport()`):
   series.
 - A series ends when any value report applies, or when more than 3 days pass between two loss
   reports. So time without reports, such as a pause, does not count towards the 10 days.
-- 42 days after the first unresolved loss, the next loss report applies whatever its size. Growing
-  losses or sparse reports could otherwise restart the series for ever.
+- A loss report with 42 *counted* days behind it applies whatever its size. Growing losses or sparse
+  reports could otherwise restart the series for ever. Each loss report adds the time since the one
+  before it, at most 7 days (`MAX_COUNTED_LOSS_GAP`). So after a long silence or a pause the next loss
+  is held like any other, and reports more than 7 days apart still end the block.
+- **A new oracle starts every clock again**: the 42 days, the series and the loss window of a held
+  report. Its first loss report is always held, so the guardian can reject it. The loss stays
+  unresolved, so deposits stay closed and nothing finalizes. The guardian or the owner can still
+  confirm or reject the report that was held.
 
-So the block always ends. Any value report that applies ends it, and finalizes tickets in the same
-transaction, at the new price:
+So the block ends as long as the oracle reports. Any value report that applies ends it, and finalizes
+tickets in the same transaction, at the new price:
 
 | Next value report | Applies |
 |---|---|
@@ -495,7 +508,10 @@ transaction, at the new price:
 | Same loss, not rejected | After `LOSS_CONFIRM_SLOTS`, or when the guardian or owner confirms |
 | Same loss, rejected every time | 10 days after the first report |
 | Same loss, rejected, with every guardian pause used | At most about 34 days after the first report |
-| Growing or sparse loss reports | 42 days after the first report |
+| Growing losses, or reports more than 3 days apart | 42 counted days after the first report |
+| Reports more than 7 days apart | The seventh |
+| Growing losses, rejected, with every guardian pause used | About 56 days after the first report |
+| After a change of oracle | The same times, from the new oracle's first loss report |
 
 Without any report nothing finalizes, blocked or not: that is the oracle silence of 5.4, or an owner
 pause.
@@ -503,9 +519,14 @@ pause.
 10 days is longer than the 7-day timelock: against a lying oracle, the owner replaces it within that
 time, or the guardian pauses reports, which ends the series. 10 days is shorter than the 14-day
 cooldown between guardian pauses, so a guardian that rejects and pauses all it can delays a real
-loss by at most about 34 days, and by less once it is replaced (12.3). The 42 days give a lying
-oracle nothing new, since it could land any loss after 10. They do run on during an owner pause: if
-one lasts that long with a loss unresolved, replace a suspect oracle before unpausing.
+loss by at most about 34 days, and by less once it is replaced (12.3).
+
+The 42 days do give a lying oracle something the 10 days do not: a loss of **any size**, where the
+series allows only about the size it opened with. The defence is to replace the oracle, which takes
+the 7-day timelock and restarts the count (for a committee, see 5.4). One case is left: after 35
+counted days, so at least six loss reports, a long silence can be followed by a loss of any size
+without a hold. Some report after a long gap must apply, or reports far apart would block withdrawals
+for ever.
 
 The guardian (the 2-of-3 maintainers multisig) confirms a held report, together with the oracle
 quorum that submitted it (D17). The timelocked owner can also confirm, but only after its delay;
@@ -1100,11 +1121,11 @@ keep working.
 | Oracle quorum | Only ever send partial batches: leave some confirmed, invalid, exited or dropped ids out, frame after frame | Confirmed keys wait to be staked (the buffer earns nothing); exited validators still count as `ExitRequested` or `Staked`, so the forced-exit shortfall (7.1) counts their 32 CMU as still coming and forced exits trigger late or pick an exited key (the caller's fee is wasted); dropped exits are not retried | Balances are pool-wide (5.3 snapshot rules), so value stays exact whatever the lists hold; monitors compare each report's lists with the beacon chain; the guardian pauses reports and the owner replaces the oracle | Liveness only, like withholding reports; no CMU is mispriced |
 | Oracle quorum (or a real hold) | A held report blocks continuations | Status updates (confirmations, exits, dropped exits) wait; staking of confirmed keys and the forced-exit count lag | The guardian confirms or rejects at once; otherwise a value report one frame later replaces or confirms the hold (5.3, 5.5) | **Accepted cost:** updates wait up to one frame, or `LOSS_CONFIRM_SLOTS` for a held loss the guardian leaves alone. No value is lost |
 | Oracle quorum | Large fake rise | Same as a misreport within the bounds | Recognised only up to the bound per frame (5.5); the next honest report drops the rest | As above |
-| Oracle quorum | Large fake loss | Step change in price | Held (5.5); the guardian rejects it | A fake loss applies if a second fake report lands `LOSS_CONFIRM_SLOTS` later and the guardian has not acted, or if the quorum repeats it for 10 days and governance neither replaces it nor pauses reports (5.5) |
+| Oracle quorum | Large fake loss | Step change in price | Held (5.5); the guardian rejects it | A fake loss applies if a second fake report lands `LOSS_CONFIRM_SLOTS` later and the guardian has not acted, or if the quorum repeats it for 10 days, or reports losses of any size for 42 counted days, and governance neither replaces it nor pauses reports (5.5). A member change alone restarts nothing (5.4) |
 | Oracle quorum | Confirm a front-run key | 31 CMU staked into a foreign validator | Vetted key limit; credential proofs (D15) | Until v1.1 |
 | Oracle quorum | Stop reporting | No finalization; withdrawals stall | Owner replaces the oracle (timelock) | Stall for the timelock delay (D3) |
 | Guardian | Confirm a fake held report together with a compromised oracle | Step change in price | Needs both to collude; owner replaces both | Collusion (D17) |
-| Guardian | Reject every report of a real loss | Withdrawals wait | Deposits stay closed and nothing finalizes at the old price; the loss applies after 10 days of reports, 42 days at the latest (5.5) | Withdrawals wait at most that long |
+| Guardian | Reject every report of a real loss | Withdrawals wait | Deposits stay closed and nothing finalizes at the old price; the loss applies after 10 days of reports, or 42 counted days at the latest (5.5) | Withdrawals wait at most that long |
 | Guardian | Pause deposits or reports, and cancel every timelock operation | Liveness only | The pause ends after 14 days, with a 14-day cooldown (12.1); the guardian cannot block its replacement, which ends the pause (12.3); withdrawal requests, claims and exits are never paused | Finalization stalls for up to 7 days after governance reacts, 14 at most, and the guardian can repeat it after the cooldown until it is replaced |
 | Proposer Safe | Replace the guardian, then schedule a malicious operation | Total loss | Each step waits 7 days, both are public (12.3) | Users have 14 days to leave |
 | Owner / timelock | Malicious upgrade or parameter change | Total loss | Delay of at least the worst-case withdrawal time, guardian cancels, public announcement (12.3) | Users who cannot exit within the delay |

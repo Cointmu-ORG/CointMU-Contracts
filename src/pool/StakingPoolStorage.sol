@@ -105,11 +105,12 @@ abstract contract StakingPoolStorage is IStakingPool {
         /// First refSlot of the open loss series: losses above the bound reported since, held or
         /// rejected, with no value report applied in between (spec 5.5); 0 = none.
         uint64 lossSeriesRefSlot;
-        /// Loss that opened the series, rounded up to gwei.
+        /// Loss that opened the series, rounded up to gwei; 0 = a new oracle has not reported one
+        /// yet, so the next loss starts every clock again.
         uint64 lossSeriesLossGwei;
-        /// refSlot of the first held loss since the last applied value report. Meaningful only
-        /// while lossSeriesRefSlot is set; a new series does not move it.
-        uint64 unresolvedLossRefSlot;
+        /// Time for which losses were reported since the last applied value report, each gap
+        /// counted up to MAX_COUNTED_LOSS_GAP. Meaningful only while lossSeriesRefSlot is set.
+        uint64 lossReportedSeconds;
         // Withdrawal queue (spec 6).
         mapping(uint256 requestId => WithdrawalRequest) requests;
         mapping(address account => uint256[]) requestIdsOf;

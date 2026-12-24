@@ -40,6 +40,7 @@ contract UpgradeTest is SystemContracts {
     uint64 internal firstReportTime;
     uint64 internal stakeTime;
     uint64 internal partialSlot;
+    uint64 internal firstHeldRefSlot;
     uint64 internal heldRefSlot;
     uint256 internal heldLossGwei;
     bytes32 internal heldHash;
@@ -153,6 +154,12 @@ contract UpgradeTest is SystemContracts {
         // The report shows 20 CMU on the CL where the pool counted 1.5 plus 31 in flight, and the
         // unrecognised part covers some of the difference.
         heldLossGwei = Math.ceilDiv(12.5 ether - pool.poolSummary().unrecognisedAssets, 1e9);
+        vm.prank(oracle);
+        pool.submitReport(big);
+        // Reported again one frame later: replaces the hold, and 12 hours count towards the 42 days.
+        firstHeldRefSlot = big.refSlot;
+        vm.warp(block.timestamp + 12 hours);
+        big.refSlot = _currentSlot();
         vm.prank(oracle);
         pool.submitReport(big);
         (heldRefSlot, heldHash) = (big.refSlot, keccak256(abi.encode(big)));
@@ -375,13 +382,14 @@ contract UpgradeTest is SystemContracts {
         assertEq(_word(20), uint256(heldHash), "heldReportHash");
         assertEq(
             _word(21),
-            uint256(heldRefSlot) | (uint256(heldRefSlot) << 64) | (uint256(heldRefSlot) << 128) | (heldLossGwei << 192),
+            uint256(heldRefSlot) | (uint256(firstHeldRefSlot) << 64) | (uint256(heldRefSlot) << 128)
+                | (heldLossGwei << 192),
             "heldRefSlot | firstHeldRefSlot | lastValueRefSlot | firstHeldLossGwei"
         );
         assertEq(
             _word(22),
-            uint256(heldRefSlot) | (heldLossGwei << 64) | (uint256(heldRefSlot) << 128),
-            "lossSeriesRefSlot | lossSeriesLossGwei | unresolvedLossRefSlot"
+            uint256(firstHeldRefSlot) | (heldLossGwei << 64) | (uint256(12 hours) << 128),
+            "lossSeriesRefSlot | lossSeriesLossGwei | lossReportedSeconds"
         );
         // Withdrawal queue.
         bytes32 firstRequest = _mapSlot(bytes32(uint256(1)), 23);

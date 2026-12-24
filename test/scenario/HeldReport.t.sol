@@ -51,4 +51,43 @@ contract HeldReportScenarioTest is ScenarioBase {
         assertFalse(pool.poolSummary().isReportHeld);
         assertEq(pool.poolSummary().clBalanceGwei, 64e9);
     }
+
+    /// @dev A committee keeps its address when its members change, so the pool sees no change.
+    function test_newMembersAloneKeepTheLossWindow() public {
+        address[] memory next = _nextMembers();
+        _governance(d.committee, 0, abi.encodeCall(IOracleCommittee.setMembers, (next, QUORUM)));
+        members = next;
+        _valueReport(pool, 54e9, 0);
+        assertFalse(pool.poolSummary().isReportHeld, "confirms the old members' report");
+    }
+
+    /// @dev Spec 5.4: the same timelock operation also sets the committee as the pool's oracle again.
+    function test_newMembersWithSetRoleStartAWindowOfTheirOwn() public {
+        address[] memory next = _nextMembers();
+        address[] memory targets = new address[](2);
+        bytes[] memory calls = new bytes[](2);
+        (targets[0], targets[1]) = (d.committee, address(pool));
+        calls[0] = abi.encodeCall(IOracleCommittee.setMembers, (next, QUORUM));
+        calls[1] = abi.encodeCall(IStakingPool.setRole, (keccak256("ORACLE"), d.committee));
+        uint256[] memory values = new uint256[](2);
+        vm.prank(proposer);
+        d.timelock.scheduleBatch(targets, values, calls, bytes32(0), bytes32(0), TIMELOCK_DELAY);
+        vm.warp(block.timestamp + TIMELOCK_DELAY);
+        vm.prank(proposer);
+        d.timelock.executeBatch(targets, values, calls, bytes32(0), bytes32(0));
+        members = next;
+
+        _valueReport(pool, 54e9, 0);
+        assertTrue(pool.poolSummary().isReportHeld);
+        assertTrue(pool.poolSummary().isLossUnresolved);
+        _valueReport(pool, 54e9, 0);
+        assertFalse(pool.poolSummary().isLossUnresolved, "confirmed by the new members alone");
+    }
+
+    function _nextMembers() internal returns (address[] memory next) {
+        next = new address[](5);
+        for (uint256 i; i < next.length; ++i) {
+            next[i] = makeAddr(string.concat("next member", vm.toString(i)));
+        }
+    }
 }

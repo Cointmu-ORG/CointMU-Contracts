@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.39;
 
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IStakingPool} from "../../src/interfaces/IStakingPool.sol";
 import {PoolDefaults} from "../../src/pool/StakingPoolStorage.sol";
 import {PoolFixture} from "../utils/PoolFixture.sol";
@@ -150,24 +151,149 @@ contract LossFinalizationTest is PoolFixture {
         assertTrue(pool.poolSummary().isReportHeld);
     }
 
-    /// @dev Whatever the oracle reports and the guardian does, the first loss report 42 days
-    ///      after the first one applies and pays the ticket.
+    // ---------------------------------------------------------------------------------------
+    // The deadline counts reported time only, and every clock starts again with a new oracle
+    // ---------------------------------------------------------------------------------------
+
+    function _assertHeldAndBlocked() internal {
+        assertTrue(pool.poolSummary().isReportHeld, "applied without a hold");
+        _reject();
+        assertTrue(pool.poolSummary().isLossUnresolved);
+        assertFalse(_isFinalized());
+    }
+
+    function _replaceOracle() internal {
+        oracle = makeAddr("next oracle");
+        vm.prank(owner);
+        pool.setRole(keccak256("ORACLE"), oracle);
+    }
+
+    /// @dev One rejected loss, then silence: the guardian must be able to reject the next one.
+    function test_deadline_doesNotRunDuringSilence() public {
+        _submit(_finalizing(1 days, 20e9));
+        _reject();
+        _submit(_finalizing(MAX_UNRESOLVED + 1 days, 55e9));
+        _assertHeldAndBlocked();
+    }
+
+    function test_deadline_doesNotRunDuringAnOwnerPause() public {
+        _submit(_finalizing(1 days, 20e9));
+        _reject();
+        pool.exposed_setReportsPaused(true);
+        vm.warp(block.timestamp + MAX_UNRESOLVED + 1 days);
+        pool.exposed_setReportsPaused(false);
+        _submit(_finalizing(1 hours, 55e9));
+        _assertHeldAndBlocked();
+    }
+
+    /// @dev 38.5 days of rejected losses from one oracle give the next one no head start.
+    function test_deadline_restartsWithANewOracle() public {
+        for (uint256 i; i < 12; ++i) {
+            _submit(_finalizing(3.5 days, 20e9));
+            _reject();
+        }
+        _replaceOracle();
+        assertTrue(pool.poolSummary().isLossUnresolved, "deposits stay closed");
+        _continuation();
+        assertFalse(_isFinalized(), "finalization stays blocked");
+        _submit(_finalizing(3.5 days, 55e9));
+        _assertHeldAndBlocked();
+    }
+
+    /// @dev The same for the 10-day series.
+    function test_series_restartsWithANewOracle() public {
+        for (uint256 i; i < 10; ++i) {
+            _submit(_finalizing(1 days, 20e9));
+            _reject();
+        }
+        _replaceOracle();
+        _submit(_finalizing(1 days, 20e9));
+        _assertHeldAndBlocked();
+        for (uint256 i; i < 9; ++i) {
+            _submit(_finalizing(1 days, 20e9));
+            _assertHeldAndBlocked();
+        }
+        _submit(_finalizing(1 days, 20e9));
+        assertTrue(_isFinalized(), "10 days of its own reports");
+    }
+
+    /// @dev The old oracle's held loss is not half of a confirmation by the new one.
+    function test_lossWindow_restartsWithANewOracle() public {
+        _submit(_finalizing(1 days, 20e9));
+        _replaceOracle();
+        assertTrue(pool.poolSummary().isReportHeld, "the hold itself stays");
+        IStakingPool.OracleReport memory r = _finalizing(1 days, 20e9);
+        _submit(r);
+        (,, uint64 firstHeldRefSlot,) = pool.heldReport();
+        assertTrue(pool.poolSummary().isReportHeld, "applied without a hold of its own");
+        assertEq(firstHeldRefSlot, r.refSlot);
+        _submit(_finalizing(1 days, 20e9));
+        assertTrue(_isFinalized(), "the new oracle confirms its own report");
+    }
+
+    /// @dev A gap counts 7 days at most, so the seventh report is the first with 42 counted days.
+    function test_wayOut_reportsMoreThanAWeekApart() public {
+        for (uint256 i; i < 6; ++i) {
+            _submit(_finalizing(8 days, 20e9));
+            _assertHeldAndBlocked();
+        }
+        _submit(_finalizing(8 days, 20e9));
+        assertTrue(_isFinalized());
+    }
+
+    /// @dev The owner parameter MAX_REPORT_GAP bounds rises only; it cannot stop this clock.
+    function test_deadline_ignoresTheReportGapParameter() public {
+        PoolDefaults memory d = _defaults();
+        d.maxReportGap = 1 hours;
+        pool.exposed_setParams(d);
+        for (uint256 i; i < 12; ++i) {
+            _submit(_finalizing(3.5 days, 20e9));
+            _assertHeldAndBlocked();
+        }
+        _submit(_finalizing(3.5 days, 20e9));
+        assertTrue(_isFinalized());
+    }
+
+    /// @dev A loss that grows while the guardian rejects and pauses all it can.
+    function test_wayOut_growingLossWithEveryGuardianPause() public {
+        PoolDefaults memory d = _defaults();
+        d.maxLossBps = 0;
+        pool.exposed_setParams(d);
+        for (uint256 day; day < 200 && !_isFinalized(); ++day) {
+            vm.prank(guardian);
+            try pool.pauseReports() {} catch {}
+            vm.warp(block.timestamp + 1 days);
+            if (pool.reportsPaused()) continue;
+            _submit(_finalizing(0, 1e9 + day));
+            if (pool.poolSummary().isReportHeld) _reject();
+        }
+        assertTrue(_isFinalized(), "blocked for 200 days");
+    }
+
+    /// @dev Whatever the oracle reports and the guardian does, the first loss report with 42
+    ///      counted days behind it applies and pays the ticket. A new oracle starts from zero.
     function testFuzz_unresolvedLossAlwaysEnds(uint256 seed) public {
-        uint256 start;
+        uint256 lastLossAt;
+        uint256 counted;
+        uint256 oracleChanges;
         while (true) {
             seed = uint256(keccak256(abi.encode(seed)));
-            uint256 wait = bound(seed, 12 hours, 6 days);
-            uint256 lossGwei = bound(seed >> 64, 6e9, 55e9);
             if (seed % 5 == 0) {
                 vm.prank(guardian);
                 try pool.pauseReports() {} catch {}
             }
-            vm.warp(block.timestamp + wait);
+            vm.warp(block.timestamp + bound(seed, 12 hours, 12 days));
+            if (oracleChanges < 3 && seed % 11 == 0) {
+                ++oracleChanges;
+                _replaceOracle();
+                lastLossAt = 0;
+            }
             if (pool.reportsPaused()) continue;
-            _submit(_finalizing(0, lossGwei));
+            _submit(_finalizing(0, bound(seed >> 64, 6e9, 55e9)));
             if (!pool.poolSummary().isReportHeld) break;
-            if (start == 0) start = block.timestamp;
-            assertLt(block.timestamp - start, MAX_UNRESOLVED, "still held after the deadline");
+            counted = lastLossAt == 0 ? 0 : counted + Math.min(block.timestamp - lastLossAt, 7 days);
+            lastLossAt = block.timestamp;
+            assertLt(counted, MAX_UNRESOLVED, "still held after the deadline");
             if (seed % 3 != 0) {
                 _reject();
                 if (seed % 2 == 0) _continuation();

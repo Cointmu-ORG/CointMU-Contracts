@@ -517,7 +517,9 @@ interface IStakingPool {
 
     /// @notice Replaces the operator, oracle or guardian. Owner only.
     /// @param role keccak256 of "OPERATOR", "ORACLE" or "GUARDIAN". A new guardian ends the old
-    ///        one's pauses and starts without a cooldown.
+    ///        one's pauses and starts without a cooldown. Setting the oracle, also to the same
+    ///        address, restarts every clock that lets a reported loss apply (spec 5.5); an
+    ///        unresolved loss stays unresolved.
     /// @dev A new operator also cancels the old one's pending commission increase, and earns
     ///      commission from the next report on. Commission minted before
     ///      stays attributed to the old operator in the splitter (spec 9.1); nothing to settle.

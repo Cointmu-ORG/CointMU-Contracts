@@ -60,6 +60,8 @@ interface IOracleCommittee {
     /// @notice Replaces the member set. `newQuorum` must be > members / 2 and <= members; at most
     ///         `maxMembers()` members, none zero or repeated. Bumps `membersVersion()`, which
     ///         voids every open vote.
+    /// @dev Pools do not notice: losses reported by earlier members still count (spec 5.4). To
+    ///      replace dishonest members, batch this with `setRole("ORACLE", committee)` on each pool.
     function setMembers(address[] calldata newMembers, uint8 newQuorum) external;
 
     // ---------------------------------------------------------------------------------------
