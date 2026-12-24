@@ -61,6 +61,32 @@ contract PoolWithdrawalsTest is PoolFixture {
         pool.requestWithdraw(999);
     }
 
+    function test_requestWithdraw_revertsBelowTheMinimum() public {
+        _deposit(alice, 10 ether);
+        uint256 shares = pool.convertToShares(0.1 ether) - VIRTUAL;
+        uint256 value = pool.convertToAssets(shares);
+        assertLt(value, 0.1 ether);
+        vm.prank(alice);
+        vm.expectRevert(abi.encodeWithSelector(IStakingPool.WithdrawalTooSmall.selector, value, 0.1 ether));
+        pool.requestWithdraw(shares);
+    }
+
+    function test_requestWithdraw_acceptsExactlyTheMinimum() public {
+        _deposit(alice, 10 ether);
+        uint256 id = _request(alice, pool.convertToShares(0.1 ether));
+        assertEq(pool.getWithdrawalRequest(id).maxAssets, 0.1 ether);
+    }
+
+    /// @dev Whatever is left can always leave, also below the minimum.
+    function test_requestWithdraw_fullBalanceHasNoMinimum() public {
+        uint256 shares = _deposit(alice, 1 ether);
+        uint256 rest = pool.convertToShares(0.05 ether);
+        _request(alice, shares - rest);
+        uint256 id = _request(alice, rest);
+        assertApproxEqAbs(pool.getWithdrawalRequest(id).maxAssets, 0.05 ether, 2);
+        assertEq(pool.sharesOf(alice), 0);
+    }
+
     function test_requestWithdraw_revertsAboveFreeShares() public {
         uint256 shares = _deposit(alice, 1 ether);
         vm.prank(alice);

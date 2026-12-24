@@ -292,6 +292,8 @@ interface IStakingPool {
     error DepositTooSmall(uint256 amount, uint256 minimum);
     /// @notice Deposits and staking are paused.
     error DepositsPaused();
+    /// @notice A partial withdrawal is worth less than the minimum (0.1 CMU).
+    error WithdrawalTooSmall(uint256 amount, uint256 minimum);
     /// @notice A held report blocks deposits and finalization until it is resolved.
     error ReportIsHeld(uint64 refSlot);
     /// @notice No report is held.
@@ -382,7 +384,9 @@ interface IStakingPool {
     ///         request stops earning rewards now and keeps bearing losses until finalization:
     ///         its final value is min(value now, value at finalization). Within 7 days of the
     ///         caller's last deposit it is also at most the cost basis of `shares`.
-    /// @dev Never paused. `maxAssets` rounds down; reverts with ZeroAmount if it is zero.
+    /// @dev Never paused. `maxAssets` rounds down; reverts with ZeroAmount if it is zero, and with
+    ///      WithdrawalTooSmall below 0.1 CMU unless `shares` is the caller's whole free balance.
+    ///      Shares minted as commission are exempt.
     /// @return requestId Id of the new request.
     function requestWithdraw(uint256 shares) external returns (uint256 requestId);
 

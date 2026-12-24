@@ -223,6 +223,17 @@ contract SplitterTest is RegistryFixture {
         splitter.requestRedeem(address(pool), operator);
     }
 
+    /// @dev The pool's minimum withdrawal does not apply to commission: small payees can redeem.
+    function test_requestRedeem_hasNoMinimum() public {
+        _stakedPool();
+        _mintingReport();
+        vm.prank(operator);
+        (uint256 requestId, uint256 shares) = splitter.requestRedeem(address(pool), operator);
+        assertGt(pool.sharesOf(address(splitter)), 0, "a partial request: the treasury's shares stay");
+        assertGt(shares, 0);
+        assertLt(pool.getWithdrawalRequest(requestId).maxAssets, 0.1 ether);
+    }
+
     /// @dev Queued shares stop earning, so nobody else may queue them.
     function test_requestRedeem_onlyThePayee() public {
         _stakedPool();
@@ -262,7 +273,7 @@ contract SplitterTest is RegistryFixture {
     function test_claimRedeem_revertsForForeignOrClaimedRequest() public {
         (uint256 requestId,) = _finalizedRequest(operator);
         vm.prank(alice);
-        uint256 aliceRequest = pool.requestWithdraw(1 ether);
+        uint256 aliceRequest = pool.requestWithdraw(1000 ether); // about 1 CMU
         vm.expectRevert(abi.encodeWithSelector(IStakingPool.NotRequestOwner.selector, aliceRequest, address(splitter)));
         splitter.claimRedeem(address(pool), aliceRequest);
 

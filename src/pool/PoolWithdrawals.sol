@@ -30,6 +30,10 @@ abstract contract PoolWithdrawals is PoolShares {
             maxAssets = Math.min(maxAssets, paidIn);
         }
         if (maxAssets == 0) revert ZeroAmount();
+        // Commission shares have no cost basis: small payees must be able to redeem them.
+        if (maxAssets < PoolConstants.MIN_WITHDRAWAL && shares != free && basis.assets != 0) {
+            revert WithdrawalTooSmall(maxAssets, PoolConstants.MIN_WITHDRAWAL);
+        }
 
         // paidIn <= basis.assets, since shares <= free.
         basis.assets -= uint192(paidIn);

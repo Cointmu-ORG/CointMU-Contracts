@@ -45,6 +45,10 @@ library PoolConstants {
     /// nothing unless it stays.
     uint64 internal constant EARLY_EXIT_WINDOW = 7 days;
 
+    /// Least value of a withdrawal request, unless it takes all free shares (spec 6.1). A tenth of
+    /// the default minimum deposit, so filling the queue ties up real CMU.
+    uint256 internal constant MIN_WITHDRAWAL = 0.1 ether;
+
     /// @notice Commission cap of every pool (D2).
     uint16 internal constant MAX_COMMISSION_BPS = 2000;
 

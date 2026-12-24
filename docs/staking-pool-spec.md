@@ -171,7 +171,7 @@ remaining holders:
 | Operation | Formula | Rounding |
 |---|---|---|
 | `deposit` → shares | `assets × (S + V) / (A + 1)` | down; `ZeroShares` if 0 |
-| `requestWithdraw` → `maxAssets` | `shares × (A + 1) / (S + V)` | down; `ZeroAmount` if 0 |
+| `requestWithdraw` → `maxAssets` | `shares × (A + 1) / (S + V)` | down; `ZeroAmount` if 0; `WithdrawalTooSmall` below 0.1 CMU (6.1) |
 | Finalization → ticket `assets` | `min(maxAssets, shares × (A + 1) / (S + V))` | down |
 | Commission → shares | `commissionAssets × (S + V) / (A + 1 − commissionAssets)` | down (holders over the recipient) |
 | Cost basis on `requestWithdraw` | remove `costBasis × shares / freeShares` | down. It caps an early withdrawal (6.1) |
@@ -616,6 +616,10 @@ Rules:
   - Shares are not transferable (D6), so the window cannot be avoided by moving them. If that ever
     changes, cost basis and window must move with the shares.
   - Commission shares have no deposit behind them, so the splitter is never capped.
+- **A partial request is worth at least 0.1 CMU** (`MIN_WITHDRAWAL`, else `WithdrawalTooSmall`), so
+  filling the queue ties up real CMU. A request for all free shares has no minimum, so nobody is left
+  with shares that cannot leave. Shares without a cost basis (commission) are exempt; the splitter
+  queues a payee's whole share at once, so it cannot be used to fill the queue.
 - Tickets finalize **in id order** (FIFO) and only in `submitReport`. This avoids pricing a
   ticket against a stale report.
 - Finalization needs `bufferedAssets >= assets`. CMU in `reservedAssets` belongs to its ticket
@@ -1092,7 +1096,7 @@ keep working.
 | Operator | Raise commission | Takes more of the rewards | Cap, timelock, owner can cancel (9) | Up to the cap |
 | Oracle quorum | Misreport within the bounds, every frame | Slow mispricing | Monitoring, guardian pauses reports, owner replaces the oracle | Up to the bound per frame until noticed; proofs reduce it (D15) |
 | Oracle quorum | Send rapid reports to apply a loss above the bound in pieces, or to clear a hold | Step change in price without a hold | At most one value report per frame; within a frame only continuations, which move no value and revert while a report is held (5.3) | None known |
-| Anyone | Withdrawal-request spam: split a deposit into thousands of tiny requests (each worth at least 1 wei) ahead of honest ones | Honest tickets behind the spam wait longer for finalization; the oracle pays for more continuations | A report finalizes at most 30 requests (5.3), so its gas stays bounded and every report lands; the spammer pays a new ticket's storage and a deposit per request, and its shares stay escrowed until it claims; FIFO keeps the order fair | Delay only: about one continuation (3 committee votes) per 30 spam requests; no CMU is mispriced |
+| Anyone | Withdrawal-request spam: split a deposit into thousands of small requests ahead of honest ones | Honest tickets behind the spam wait longer for finalization; the oracle pays for more continuations | A report finalizes at most 30 requests (5.3), so its gas stays bounded and every report lands; a partial request is worth at least 0.1 CMU (6.1), so 1 000 requests need 100 CMU; the spammer pays a new ticket's storage per request, and its shares stay escrowed until it claims; FIFO keeps the order fair | Delay only: about one continuation (3 committee votes) per 30 spam requests; no CMU is mispriced |
 | Oracle quorum | Only ever send partial batches: leave some confirmed, invalid, exited or dropped ids out, frame after frame | Confirmed keys wait to be staked (the buffer earns nothing); exited validators still count as `ExitRequested` or `Staked`, so the forced-exit shortfall (7.1) counts their 32 CMU as still coming and forced exits trigger late or pick an exited key (the caller's fee is wasted); dropped exits are not retried | Balances are pool-wide (5.3 snapshot rules), so value stays exact whatever the lists hold; monitors compare each report's lists with the beacon chain; the guardian pauses reports and the owner replaces the oracle | Liveness only, like withholding reports; no CMU is mispriced |
 | Oracle quorum (or a real hold) | A held report blocks continuations | Status updates (confirmations, exits, dropped exits) wait; staking of confirmed keys and the forced-exit count lag | The guardian confirms or rejects at once; otherwise a value report one frame later replaces or confirms the hold (5.3, 5.5) | **Accepted cost:** updates wait up to one frame, or `LOSS_CONFIRM_SLOTS` for a held loss the guardian leaves alone. No value is lost |
 | Oracle quorum | Large fake rise | Same as a misreport within the bounds | Recognised only up to the bound per frame (5.5); the next honest report drops the rest | As above |
