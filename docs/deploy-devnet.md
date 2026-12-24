@@ -6,7 +6,7 @@
 
 `script/DeployDevnet.s.sol` deploys, in this order (plan Task 12, spec D3/D4/D9/D13):
 
-1. `TimelockController`, delay 1 hour (A4). The maintainers multisig is proposer, executor and
+1. `StakingTimelock` (a `TimelockController`), delay 1 hour (A4). The maintainers multisig is proposer, executor and
    canceller (the guardian, D17). The deployer is admin only for the two calls that grant the
    canceller role and renounce the admin role.
 2. The `StakingPool` implementation (genesis time and 6 s slots are immutables) and its linked

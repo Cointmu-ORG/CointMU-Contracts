@@ -97,6 +97,12 @@ library PoolConstants {
     /// or take this much.
     uint64 internal constant MAX_REPORT_AGE_SLOTS = 900;
 
+    /// A guardian pause ends by itself after this long (spec 12.1): twice the 7-day timelock, so
+    /// governance can replace a bad oracle meanwhile. Owner pauses do not end.
+    uint64 internal constant GUARDIAN_PAUSE_DURATION = 14 days;
+    /// Time after a guardian pause ended before the guardian may pause the same thing again.
+    uint64 internal constant GUARDIAN_PAUSE_COOLDOWN = 14 days;
+
     // Reasons of ReportHeld.
     bytes32 internal constant REASON_MAX_LOSS = keccak256("MAX_LOSS");
 

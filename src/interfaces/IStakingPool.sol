@@ -295,6 +295,8 @@ interface IStakingPool {
     error ZeroShares();
     /// @notice Oracle reports are paused.
     error ReportsPaused();
+    /// @notice The guardian's last pause of this kind still runs, or ended less than 14 days ago.
+    error GuardianPauseCooldown(uint64 availableAt);
     /// @notice The account holds fewer free shares than requested.
     error InsufficientShares(uint256 available, uint256 requested);
     /// @notice No withdrawal request has this id.
@@ -469,16 +471,19 @@ interface IStakingPool {
     // Guardian and owner
     // ---------------------------------------------------------------------------------------
 
-    /// @notice Pauses deposit, addValidators, predeposit and stake. Guardian or owner.
+    /// @notice Pauses deposit, addValidators, predeposit and stake. Guardian or owner. The
+    ///         guardian's pause ends after 14 days; the guardian may pause again 14 days after
+    ///         that (GuardianPauseCooldown before). The owner's pause has no end.
     function pauseDeposits() external;
 
-    /// @notice Unpauses deposits and staking. Owner only.
+    /// @notice Ends the owner's and the guardian's pause of deposits and staking. Owner only.
     function unpauseDeposits() external;
 
-    /// @notice Pauses submitReport, for a suspected oracle compromise. Guardian or owner.
+    /// @notice Pauses submitReport and confirmHeldReport, for a suspected oracle compromise.
+    ///         Guardian or owner, with the same limits on the guardian as `pauseDeposits`.
     function pauseReports() external;
 
-    /// @notice Unpauses submitReport. Owner only.
+    /// @notice Ends the owner's and the guardian's pause of reports. Owner only.
     function unpauseReports() external;
 
     /// @notice Cancels a pending commission increase. Owner only.
@@ -490,7 +495,8 @@ interface IStakingPool {
     function setCommissionRecipient(address recipient) external;
 
     /// @notice Replaces the operator, oracle or guardian. Owner only.
-    /// @param role keccak256 of "OPERATOR", "ORACLE" or "GUARDIAN".
+    /// @param role keccak256 of "OPERATOR", "ORACLE" or "GUARDIAN". A new guardian ends the old
+    ///        one's pauses and starts without a cooldown.
     /// @dev A new operator earns commission from the next report on. Commission minted before
     ///      stays attributed to the old operator in the splitter (spec 9.1); nothing to settle.
     function setRole(bytes32 role, address account) external;
@@ -631,6 +637,10 @@ interface IStakingPool {
     function oracle() external view returns (address);
 
     function guardian() external view returns (address);
+
+    /// @notice When the guardian's last pause of each kind ends or ended (Unix seconds); 0 = none
+    ///         since the guardian was set. No event marks the end of a pause.
+    function guardianPauseEnds() external view returns (uint64 depositsPauseEnd, uint64 reportsPauseEnd);
 
     function depositsPaused() external view returns (bool);
 

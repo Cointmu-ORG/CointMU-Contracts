@@ -17,7 +17,7 @@ abstract contract PoolShares is StakingPoolStorage, ReentrancyGuardTransient {
     /// @inheritdoc IStakingPool
     function deposit() external payable nonReentrant returns (uint256 shares) {
         Layout storage l = _layout();
-        if (l.depositsPaused) revert DepositsPaused();
+        if (_areDepositsPaused()) revert DepositsPaused();
         if (l.heldReportHash != bytes32(0)) revert ReportIsHeld(l.heldRefSlot);
         if (msg.value < l.minDeposit) revert DepositTooSmall(msg.value, l.minDeposit);
         shares = _toShares(msg.value);
@@ -104,6 +104,19 @@ abstract contract PoolShares is StakingPoolStorage, ReentrancyGuardTransient {
     /// @dev Beacon slot of the current block, from the immutable genesis time and slot length.
     function _currentSlot() internal view returns (uint64) {
         return uint64((block.timestamp - GENESIS_TIME) / SECONDS_PER_SLOT);
+    }
+
+    /// @dev Paused by the owner, or by the guardian for GUARDIAN_PAUSE_DURATION at most.
+    function _areDepositsPaused() internal view returns (bool) {
+        Layout storage l = _layout();
+        // slither-disable-next-line timestamp (triaged in docs/static-analysis.md)
+        return l.depositsPaused || block.timestamp < l.guardianDepositsPauseEnd;
+    }
+
+    function _areReportsPaused() internal view returns (bool) {
+        Layout storage l = _layout();
+        // slither-disable-next-line timestamp (triaged in docs/static-analysis.md)
+        return l.reportsPaused || block.timestamp < l.guardianReportsPauseEnd;
     }
 
     function _mint(address to, uint256 shares) internal {

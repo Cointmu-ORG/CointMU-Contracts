@@ -20,7 +20,7 @@ abstract contract PoolValidators is PoolReports {
     /// @inheritdoc IStakingPool
     function addValidators(bytes[] calldata pubkeys, bytes[] calldata signatures) external nonReentrant {
         _onlyOperator();
-        if (_layout().depositsPaused) revert DepositsPaused();
+        if (_areDepositsPaused()) revert DepositsPaused();
         ValidatorLogic.addValidators(_layout(), pubkeys, signatures);
     }
 
@@ -95,7 +95,7 @@ abstract contract PoolValidators is PoolReports {
     /// @dev Deposits and staking stop while paused and while a report is held (spec 5.5, 12.1).
     function _requireStakingOpen() private view {
         Layout storage l = _layout();
-        if (l.depositsPaused) revert DepositsPaused();
+        if (_areDepositsPaused()) revert DepositsPaused();
         if (l.heldReportHash != bytes32(0)) revert ReportIsHeld(l.heldRefSlot);
     }
 

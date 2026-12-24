@@ -154,6 +154,10 @@ contract UpgradeTest is SystemContracts {
 
         vm.prank(guardian);
         pool.pauseDeposits();
+        vm.prank(guardian);
+        pool.pauseReports();
+        vm.prank(pool.owner());
+        pool.pauseDeposits();
         vm.prank(operator);
         pool.proposeCommission(1500);
         commissionEta = uint64(block.timestamp) + 7 days;
@@ -348,7 +352,14 @@ contract UpgradeTest is SystemContracts {
         );
         // Parameters and pauses.
         assertEq(_word(18), s.minDeposit, "minDeposit");
-        assertEq(_word(19), 1, "depositsPaused | reportsPaused");
+        (uint64 depositsPauseEnd, uint64 reportsPauseEnd) = pool.guardianPauseEnds();
+        assertGt(depositsPauseEnd, 0);
+        assertGt(reportsPauseEnd, 0);
+        assertEq(
+            _word(19),
+            1 | (uint256(depositsPauseEnd) << 16) | (uint256(reportsPauseEnd) << 80),
+            "depositsPaused | reportsPaused | guardianDepositsPauseEnd | guardianReportsPauseEnd"
+        );
         // Held report.
         assertEq(_word(20), uint256(heldHash), "heldReportHash");
         assertEq(

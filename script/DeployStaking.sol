@@ -2,8 +2,8 @@
 pragma solidity 0.8.39;
 
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
-import {TimelockController} from "@openzeppelin/contracts/governance/TimelockController.sol";
 import {UpgradeableBeacon} from "@openzeppelin/contracts/proxy/beacon/UpgradeableBeacon.sol";
+import {StakingTimelock} from "../src/governance/StakingTimelock.sol";
 import {ICommissionSplitter} from "../src/interfaces/ICommissionSplitter.sol";
 import {OracleCommittee} from "../src/oracle/OracleCommittee.sol";
 import {PoolConstants} from "../src/pool/PoolConstants.sol";
@@ -19,7 +19,7 @@ struct DeployConfig {
     address deployer;
     uint64 genesisTime;
     uint64 secondsPerSlot;
-    /// TimelockController delay in seconds (A4): devnet 19129 one hour, chain 1912 at least 7 days.
+    /// Timelock delay in seconds (A4): devnet 19129 one hour, chain 1912 at least 7 days.
     uint256 timelockDelay;
     /// The 2-of-3 maintainers multisig: the timelock's proposer and executor (D4).
     address proposer;
@@ -44,7 +44,7 @@ struct DeployConfig {
 
 /// @notice What one deployment produced. `committee` is zero for a single-EOA oracle (D3).
 struct Deployment {
-    TimelockController timelock;
+    StakingTimelock timelock;
     address implementation;
     UpgradeableBeacon beacon;
     StakingPoolRegistry registry;
@@ -87,7 +87,7 @@ library DeployStaking {
 
         address[] memory multisig = new address[](1);
         multisig[0] = cfg.proposer;
-        d.timelock = new TimelockController(cfg.timelockDelay, multisig, multisig, cfg.deployer);
+        d.timelock = new StakingTimelock(cfg.timelockDelay, multisig, multisig, cfg.deployer);
         d.timelock.grantRole(d.timelock.CANCELLER_ROLE(), cfg.guardian);
         d.timelock.renounceRole(d.timelock.DEFAULT_ADMIN_ROLE(), cfg.deployer);
 
@@ -138,7 +138,7 @@ library DeployStaking {
         _checkTimelockRoles(d.timelock, cfg);
     }
 
-    function _checkTimelockRoles(TimelockController t, DeployConfig memory cfg) private view {
+    function _checkTimelockRoles(StakingTimelock t, DeployConfig memory cfg) private view {
         _require(t.hasRole(t.PROPOSER_ROLE(), cfg.proposer), "proposer role");
         _require(t.hasRole(t.EXECUTOR_ROLE(), cfg.proposer), "executor role");
         _require(t.hasRole(t.CANCELLER_ROLE(), cfg.guardian), "guardian canceller role");
@@ -151,7 +151,7 @@ library DeployStaking {
         _require(!_holdsAnyRole(t, cfg.deployer), "deployer holds a timelock role");
     }
 
-    function _holdsAnyRole(TimelockController t, address account) private view returns (bool) {
+    function _holdsAnyRole(StakingTimelock t, address account) private view returns (bool) {
         return t.hasRole(t.DEFAULT_ADMIN_ROLE(), account) || t.hasRole(t.PROPOSER_ROLE(), account)
             || t.hasRole(t.EXECUTOR_ROLE(), account) || t.hasRole(t.CANCELLER_ROLE(), account);
     }

@@ -20,7 +20,7 @@ abstract contract PoolReports is PoolWithdrawals {
     function submitReport(OracleReport calldata report) external nonReentrant {
         Layout storage l = _layout();
         if (msg.sender != l.oracle) revert Unauthorized(msg.sender);
-        if (l.reportsPaused) revert ReportsPaused();
+        if (_areReportsPaused()) revert ReportsPaused();
         if (l.heldReportHash != bytes32(0) && report.refSlot <= l.heldRefSlot) {
             revert StaleReport(report.refSlot, l.heldRefSlot);
         }
@@ -35,7 +35,7 @@ abstract contract PoolReports is PoolWithdrawals {
     /// @inheritdoc IStakingPool
     function confirmHeldReport(OracleReport calldata report) external nonReentrant {
         _onlyGuardianOrOwner();
-        if (_layout().reportsPaused) revert ReportsPaused();
+        if (_areReportsPaused()) revert ReportsPaused();
         bytes32 held = _layout().heldReportHash;
         if (held == bytes32(0)) revert NoHeldReport();
         bytes32 given = keccak256(abi.encode(report));

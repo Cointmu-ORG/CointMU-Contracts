@@ -56,7 +56,7 @@ flowchart LR
     OP[Operator] -- "addValidators / predeposit / stake / exits" --> P
     OR[Oracle] -- "submitReport" --> P
     G[Guardian multisig] -- "pause" --> P
-    TL[Owner: TimelockController] -- "params, roles, unpause" --> P
+    TL[Owner: StakingTimelock] -- "params, roles, unpause" --> P
     TL -- "createPool / status" --> R[StakingPoolRegistry]
     TL -- "upgradeTo" --> B[UpgradeableBeacon]
     R -- "deploys" --> P
@@ -86,8 +86,8 @@ changed) and a new implementation linked to them, then points the beacon at it; 
 
 | Role | Who (decided) | Can | Cannot |
 |---|---|---|---|
-| Owner | `TimelockController`, delay ≥ 7 days; proposer and executor = 2-of-3 maintainers multisig (D4) | Set parameters and roles, unpause, cancel a commission increase, set the commission recipient, request exits, confirm or reject a held report, create and seed pools, upgrade (via the beacon), set the splitter's ratio and treasury | Act without the timelock delay |
-| Guardian | 2-of-3 maintainers multisig, no timelock (D4, D17) | `pauseDeposits`, `pauseReports`; confirm or reject a held report (5.5, D17); cancel queued timelock operations (canceller role) | Unpause, move funds, change parameters |
+| Owner | `StakingTimelock`, delay ≥ 7 days; proposer and executor = 2-of-3 maintainers multisig (D4) | Set parameters and roles, unpause, cancel a commission increase, set the commission recipient, request exits, confirm or reject a held report, create and seed pools, upgrade (via the beacon), set the splitter's ratio and treasury | Act without the timelock delay |
+| Guardian | 2-of-3 maintainers multisig, no timelock (D4, D17) | `pauseDeposits`, `pauseReports`; confirm or reject a held report (5.5, D17); cancel queued timelock operations (canceller role) | Unpause, pause for more than 14 days at a time, block its own replacement, move funds, change parameters |
 | Operator | One per pool, chosen at creation | Add or remove keys, pre-deposit, stake, request exits and partial withdrawals, propose commission | Move CMU anywhere but the deposit contract; raise commission without the timelock or above the cap |
 | Oracle | 3-of-5 committee contract, members independent of the operators (devnet: one EOA), D3 | `submitReport` within bounds | Move CMU; skip the bounds |
 | Commission recipient | The commission splitter (D9, section 9.1) | Receives commission as shares, attributes them per report to the operator and treasury of that moment, redeems each payee's shares through the queue like any user | Anything else |
@@ -753,7 +753,7 @@ the fee is shared between node operators and the DAO treasury). Interface:
 |---|---|
 | Deployment | One splitter for all pools, deployed by the registry's constructor (`commissionSplitter()`). `createPool` refuses any other `commissionRecipient` (`InvalidCommissionRecipient`) |
 | Split | `operatorShareBps()` to the pool's operator, the rest to `treasury()`. Starts at 5000: **50 % operator, 50 % team treasury** |
-| Owner | The governance `TimelockController`. `setOperatorShareBps` and `setTreasury` wait for the timelock delay |
+| Owner | The governance `StakingTimelock`. `setOperatorShareBps` and `setTreasury` wait for the timelock delay |
 | Attribution | **Per report.** The operator, ratio and treasury in effect when a report mints the commission decide who owns it, for good |
 
 **Earned commission is never changed by a later change.** When a report mints commission shares
@@ -934,6 +934,25 @@ stateDiagram-v2
 The guardian or owner pauses; only the owner unpauses. `pauseReports` exists for a suspected
 oracle compromise. It freezes the share price instead of letting a bad report through.
 
+**A guardian pause is limited.** It ends by itself after 14 days, twice the 7-day timelock, so
+governance has time to replace a bad oracle. It cannot be extended, and the guardian may pause the
+same thing again only 14 days after it ended. An owner pause has no end. `unpauseDeposits` and
+`unpauseReports` end both kinds, and the guardian's cooldown then starts at once. A new guardian ends
+the old one's pauses and starts without a cooldown. `guardianPauseEnds()` gives the end times; no
+event marks an end. The flags in `poolSummary()` cover both kinds.
+
+**The owner's ways out of a guardian pause:**
+
+| Situation | Way out | Time |
+|---|---|---|
+| The guardian cooperates | Timelock operation `unpauseReports` | 7 days |
+| The guardian cancels every operation | `StakingTimelock.replaceGuardian` (12.3), which also ends the pause | 7 days |
+| Nobody acts | The pause ends | 14 days at most |
+
+`confirmHeldReport` is blocked during a pause for the owner too. To confirm a held loss without
+reopening reports, the owner schedules one batch: `unpauseReports`, `confirmHeldReport`,
+`pauseReports`.
+
 A held report (5.5) has the same effect as `pauseDeposits` on deposits and staking, and also
 stops finalization. It clears when the report is confirmed, rejected or replaced. Withdrawal
 requests, claims and exits stay open in every case.
@@ -965,10 +984,17 @@ need every validator to exit and every user to re-deposit.
 
 Mitigations for the chosen option:
 
-- The beacon owner is a `TimelockController` with a delay of at least the worst-case
+- The beacon owner is a `StakingTimelock` with a delay of at least the worst-case
   withdrawal time (at least 7 days), so users can leave before an upgrade they object to.
 - The timelock's proposer and executor is the 2-of-3 maintainers multisig.
 - The guardian holds the timelock's canceller role.
+- The guardian cannot block its own replacement. The timelock is a `StakingTimelock`: the proposer calls
+  `proposeGuardianReplacement(old, new, pools)`, and after the normal delay the executor calls
+  `replaceGuardian` with the same arguments. It is not a timelock operation, so `cancel` does not
+  reach it; only the proposer can withdraw it. It moves the canceller role and sets the new guardian
+  in the listed pools. Pools left out need a normal `setRole` operation afterwards.
+- The price: a compromised proposer can remove the guardian after 7 days and then push an upgrade
+  nobody cancels, after 14 days in total. `GuardianReplacementProposed` is the alarm to watch.
 - Storage follows ERC-7201 namespaces.
 - Upgrades are announced through the existing announcement feed.
 
@@ -1012,7 +1038,8 @@ keep working.
 | Oracle quorum | Confirm a front-run key | 31 CMU staked into a foreign validator | Vetted key limit; credential proofs (D15) | Until v1.1 |
 | Oracle quorum | Stop reporting | No finalization; withdrawals stall | Owner replaces the oracle (timelock) | Stall for the timelock delay (D3) |
 | Guardian | Confirm a fake held report together with a compromised oracle | Step change in price | Needs both to collude; owner replaces both | Collusion (D17) |
-| Guardian | Pause deposits or reports | Liveness only | Owner unpauses; withdrawals and exits are never paused | A report pause stalls finalization |
+| Guardian | Pause deposits or reports, and cancel every timelock operation | Liveness only | The pause ends after 14 days, with a 14-day cooldown (12.1); the guardian cannot block its replacement, which ends the pause (12.3); withdrawal requests, claims and exits are never paused | Finalization stalls for up to 7 days after governance reacts, 14 at most, and the guardian can repeat it after the cooldown until it is replaced |
+| Proposer Safe | Replace the guardian, then schedule a malicious operation | Total loss | Each step waits 7 days, both are public (12.3) | Users have 14 days to leave |
 | Owner / timelock | Malicious upgrade or parameter change | Total loss | Delay of at least the worst-case withdrawal time, guardian cancels, public announcement (12.3) | Users who cannot exit within the delay |
 | Owner / timelock | Change the splitter's ratio or treasury | Moves commission between operator and treasury; user CMU is not affected | Timelock delay; applies only to commission minted after the change, never to commission already earned (9.1) | None for users. A treasury replaced after a key leak keeps the shares attributed to it, so the treasury should be a multisig |
 | Owner / timelock | Replace an operator to redirect commission they already earned | The old operator loses earned commission | Commission is attributed per report to the operator of that report; a replacement only affects later reports (9.1) | An operator replaced for misconduct also keeps what it earned before (no clawback) |
@@ -1093,7 +1120,7 @@ Decided by the maintainers on **2026-12-06**.
 | D1 | Minimum deposit | 1 CMU (parameter `MIN_DEPOSIT`) | Dust and rounding; a lower value costs nothing on-chain |
 | D2 | Commission cap, timelock and default | Cap 2000 bps (immutable per pool); increase timelock 7 days (devnet 1 h); default commission 1000 bps (10 %) | Cap bounds operator greed; timelock lets users exit first |
 | D3 | Oracle model | v1: 3-of-5 committee independent of the operators, plus bounds; devnet: one EOA. v1.1 adds EIP-4788 credential proofs | Main trust assumption of the pool (section 5.4). Residual risk: a silent oracle stalls finalization |
-| D4 | Upgradeability and governance | BeaconProxy + UpgradeableBeacon; owner = TimelockController with a delay of at least 7 days; proposer and executor = 2-of-3 maintainers multisig; guardian = canceller | Credentials bind the address forever (section 12.3) |
+| D4 | Upgradeability and governance | BeaconProxy + UpgradeableBeacon; owner = StakingTimelock (a TimelockController) with a delay of at least 7 days; proposer and executor = 2-of-3 maintainers multisig; guardian = canceller, replaceable without its consent (12.3) | Credentials bind the address forever (section 12.3) |
 | D5 | Credentials | 0x02, staking 32 CMU per validator | Partial withdrawals and compounding vs automatic skims (section 8) |
 | D6 | Transferable shares | No, in v1 | Transferable = ERC-20 liquid staking token: DeFi use, but cost basis and history get harder and secondary markets amplify oracle errors. Adding it later is a minor ABI change (`IERC20`) |
 | D7 | Who creates pools | Registry owner only, in v1 | Permissionless pools need operator bonds and spam handling |

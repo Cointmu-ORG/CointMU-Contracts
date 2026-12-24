@@ -41,7 +41,7 @@ CI also runs slither `0.11.6` (see [docs/static-analysis.md](docs/static-analysi
 ## Upgrades
 
 Every pool is a `BeaconProxy` pointing at one `UpgradeableBeacon`. The beacon's owner is the
-governance `TimelockController`. The implementation (`StakingPool`) is deployed once and links
+governance `StakingTimelock`. The implementation (`StakingPool`) is deployed once and links
 five external libraries: `ValidatorLogic`, `ExitLogic`, `ReportChecks`, `WithdrawalQueue` and
 `ParameterLogic`.
 

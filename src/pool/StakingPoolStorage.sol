@@ -78,8 +78,12 @@ abstract contract StakingPoolStorage is IStakingPool {
         uint64 pendingCommissionEta;
         // Parameters and pauses.
         uint256 minDeposit;
+        /// Paused by the owner, until the owner unpauses.
         bool depositsPaused;
         bool reportsPaused;
+        /// End of the guardian's last pause, or the time it was cut short; 0 = none.
+        uint64 guardianDepositsPauseEnd;
+        uint64 guardianReportsPauseEnd;
         // Held report (spec 5.5).
         bytes32 heldReportHash;
         uint64 heldRefSlot;
