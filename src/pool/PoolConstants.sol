@@ -40,6 +40,11 @@ library PoolConstants {
         (MIN_VALIDATOR_WITHDRAWABILITY_DELAY_EPOCHS + EXIT_EPOCH_LOOKAHEAD_EPOCHS + PARTIAL_COOLDOWN_MARGIN_EPOCHS)
             * SLOTS_PER_EPOCH;
 
+    /// Shares requested for withdrawal within this time of the account's last deposit are worth at
+    /// most their cost basis (spec 6.1). So a deposit made for rewards already on their way earns
+    /// nothing unless it stays.
+    uint64 internal constant EARLY_EXIT_WINDOW = 7 days;
+
     /// @notice Commission cap of every pool (D2).
     uint16 internal constant MAX_COMMISSION_BPS = 2000;
 

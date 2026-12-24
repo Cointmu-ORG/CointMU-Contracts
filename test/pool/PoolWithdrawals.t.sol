@@ -15,6 +15,7 @@ contract PoolWithdrawalsTest is PoolFixture {
 
     function test_requestWithdraw_escrowsSharesAndFixesMaxAssets() public {
         uint256 shares = _deposit(alice, 10 ether);
+        vm.warp(block.timestamp + 7 days); // past the early-exit window (EarlyExit.t.sol)
         pool.exposed_setClBalanceGwei(3e9); // price above 1 so maxAssets rounds
         uint256 part = shares / 3;
         uint256 expectedMax = (part * (pool.totalAssets() + 1)) / (pool.totalShares() + VIRTUAL);

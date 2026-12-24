@@ -174,7 +174,7 @@ remaining holders:
 | `requestWithdraw` → `maxAssets` | `shares × (A + 1) / (S + V)` | down; `ZeroAmount` if 0 |
 | Finalization → ticket `assets` | `min(maxAssets, shares × (A + 1) / (S + V))` | down |
 | Commission → shares | `commissionAssets × (S + V) / (A + 1 − commissionAssets)` | down (holders over the recipient) |
-| Cost basis on `requestWithdraw` | remove `costBasis × shares / freeShares` | down (display only; moves no CMU) |
+| Cost basis on `requestWithdraw` | remove `costBasis × shares / freeShares` | down. It caps an early withdrawal (6.1) |
 | CL gwei → wei | `× 1e9` | exact |
 
 `S` is `totalShares`, `A` is `totalAssets`, `V` is `virtualShares()`. `convertToShares` and
@@ -580,7 +580,7 @@ sequenceDiagram
     participant P as StakingPool
     participant O as Oracle
     U->>P: requestWithdraw(shares)
-    P->>P: move shares to escrow, maxAssets = convertToAssets(shares)
+    P->>P: move shares to escrow, maxAssets = convertToAssets(shares), capped at their cost basis within 7 days of U's last deposit
     P-->>U: emit WithdrawalRequested(id, U, shares, maxAssets)
     Note over P: buffer short? operator exits validators (section 7)
     O->>P: submitReport(... finalizeUpToRequestId >= id)
@@ -606,6 +606,16 @@ Rules:
   rewards at once but still bears losses until finalized. This stops a holder who sees a
   slashing coming from leaving at the old price. The rewards a ticket gives up stay with the
   remaining holders.
+- **Leaving within 7 days pays at most the deposit.** Until 7 days after the account's last deposit
+  (`EARLY_EXIT_WINDOW`), `maxAssets` is also at most the cost basis of the requested shares. Losses
+  still count. The rewards given up stay with the remaining holders. Without this rule a large deposit
+  could take most of the rewards that were earned before it but recognised after it (5.5), and leave.
+  - The window belongs to the account, not to each deposit: **a top-up restarts it for all of the
+    account's shares**, older rewards included. Nothing is lost by waiting. The app must warn before a
+    top-up and before an early withdrawal (`positionOf().fullValueFrom`).
+  - Shares are not transferable (D6), so the window cannot be avoided by moving them. If that ever
+    changes, cost basis and window must move with the shares.
+  - Commission shares have no deposit behind them, so the splitter is never capped.
 - Tickets finalize **in id order** (FIFO) and only in `submitReport`. This avoids pricing a
   ticket against a stale report.
 - Finalization needs `bufferedAssets >= assets`. CMU in `reservedAssets` belongs to its ticket
@@ -1071,7 +1081,7 @@ keep working.
 |---|---|---|---|---|
 | Anyone | First-depositor or donation inflation (4.1) | Steal part of the next deposit | No instant recognition, rise bound, dead shares, virtual shares, `minDeposit` | None known |
 | Anyone | Forced CMU transfer (`SELFDESTRUCT`, coinbase, validator with pool credentials) | Move the price | Recognised only through a bounded report (4.1) | A gift to holders |
-| User | Deposit just before a positive report, withdraw after | One frame of rewards without staking | Frequent reports; tickets stop earning at request; rise bound | Small dilution, accepted |
+| User | Deposit just before a positive report, withdraw after | One frame of rewards without staking | Leaving within 7 days pays at most the deposit (6.1); tickets stop earning at request; rise bound | A deposit that stays 7 days still shares in value recognised late |
 | User | Request a withdrawal ahead of a known loss | Leave at the old price | `min(request, finalization)` value | None |
 | Anyone | Spam forced exits or flood EIP-7002 | Exit too many validators; drain the pool through fees | Count sized to the shortfall; caller pays from `msg.value`; no reimbursement (7.1) | Can raise the global 7002 fee while paying for it |
 | Anyone | Reenter through a `claim` payout or a fee refund | Double payout | Checks-effects-interactions plus a transient lock (12.2) | None known |
@@ -1108,7 +1118,7 @@ keep working.
 |---|---|---|
 | Pool list | `registry.getPools(offset, limit)`; filter `Delisted` | `PoolCreated`, `PoolStatusChanged` |
 | Pool detail | `pool.poolSummary()` (show a banner when `isReportHeld` or `isLossUnresolved`; deposits are closed in both cases); `pool.getValidators(offset, limit)` | `ReportApplied`: share price after each report = `totalAssets / totalShares`; APR from two reports' prices and timestamps. `unrecognisedAssets` (also in `poolSummary()`): show it apart, as value not yet in the share price. `ReportHeld`, `HeldReportConfirmed`, `HeldReportRejected` |
-| My position | `pool.positionOf(account)`: shares, value, cost basis, pending shares, claimable | |
+| My position | `pool.positionOf(account)`: shares, value, cost basis, pending shares, claimable. Before `fullValueFrom` a withdrawal of everything pays `min(assets, costBasis)`: show that amount and the date | |
 | Estimated rewards | Earned so far = `assets - costBasis` (negative after losses); projected = `assets × APR` from `ReportApplied` | `ReportApplied` |
 | Pending withdrawals | `pool.withdrawalRequestIdsOf(account, offset, limit)`; `getWithdrawalRequest(id)`; `lastFinalizedRequestId()`; `lastFinalizedCumulativeMaxAssets()`; `forcedExitEligibleAt()`. For a "speed up" button: `forcedExitCount()` and `exitRequestFee()` (the cost is `count × fee`, paid by the user) | `WithdrawalRequested`, `WithdrawalFinalized`, `WithdrawalClaimed` |
 | History | | `Deposited(account)`, `WithdrawalRequested(owner)`, `WithdrawalFinalized(owner)`, `WithdrawalClaimed(owner)`, all with `account`/`owner` indexed |
@@ -1175,7 +1185,7 @@ Decided by the maintainers on **2026-12-06**.
 | D3 | Oracle model | v1: 3-of-5 committee independent of the operators, plus bounds; devnet: one EOA. v1.1 adds EIP-4788 credential proofs | Main trust assumption of the pool (section 5.4). Residual risk: a silent oracle stalls finalization |
 | D4 | Upgradeability and governance | BeaconProxy + UpgradeableBeacon; owner = StakingTimelock (a TimelockController) with a delay of at least 7 days; proposer and executor = 2-of-3 maintainers multisig; guardian = canceller, replaceable without its consent (12.3) | Credentials bind the address forever (section 12.3) |
 | D5 | Credentials | 0x02, staking 32 CMU per validator | Partial withdrawals and compounding vs automatic skims (section 8) |
-| D6 | Transferable shares | No, in v1 | Transferable = ERC-20 liquid staking token: DeFi use, but cost basis and history get harder and secondary markets amplify oracle errors. Adding it later is a minor ABI change (`IERC20`) |
+| D6 | Transferable shares | No, in v1 | Transferable = ERC-20 liquid staking token: DeFi use, but cost basis and history get harder and secondary markets amplify oracle errors. Adding it later changes the ABI (`IERC20`) and must carry cost basis and the 7-day window along (6.1) |
 | D7 | Who creates pools | Registry owner only, in v1 | Permissionless pools need operator bonds and spam handling |
 | D8 | Pre-deposit loss (1 CMU per key) | Accepted, bounded by the vetted key limit; no bond and no on-chain BLS check in v1 | Bond or EIP-2537 check remove the loss, at the cost of complexity or gas |
 | D9 | Commission recipient | A splitter contract, like ETH pooled staking (for example Lido): 50 % operator, 50 % team treasury. The ratio is an owner parameter, so it changes only through the timelock (section 9.1, `ICommissionSplitter`) | Operators and the treasury both earn from the pool; one contract for all pools |

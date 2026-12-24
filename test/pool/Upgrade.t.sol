@@ -333,7 +333,13 @@ contract UpgradeTest is SystemContracts {
         assertEq(_word(8), pool.deadShares(), "deadShares");
         assertEq(_at(_mapSlot(aliceKey, 9)), pool.sharesOf(alice), "shares[alice]");
         assertEq(_at(_mapSlot(aliceKey, 10)), second.shares, "escrowedShares[alice]");
-        assertEq(_at(_mapSlot(aliceKey, 11)), pool.positionOf(alice).costBasis, "costBasis[alice]");
+        IStakingPool.Position memory p = pool.positionOf(alice);
+        assertGt(p.fullValueFrom, 0);
+        assertEq(
+            _at(_mapSlot(aliceKey, 11)),
+            p.costBasis | (uint256(p.fullValueFrom - 7 days) << 192),
+            "costBasis[alice].assets | lastDepositAt"
+        );
         // Accounting.
         assertEq(_word(12), s.bufferedAssets + s.reservedAssets, "accountedBalance");
         assertEq(_word(13), s.reservedAssets, "reservedAssets");

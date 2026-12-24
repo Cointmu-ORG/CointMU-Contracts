@@ -42,7 +42,9 @@ abstract contract PoolViews is PoolGovernance {
         Layout storage l = _layout();
         p.shares = l.shares[account];
         p.assets = _toAssets(p.shares);
-        p.costBasis = l.costBasis[account];
+        uint64 lastDepositAt = l.costBasis[account].lastDepositAt;
+        p.costBasis = l.costBasis[account].assets;
+        if (lastDepositAt != 0) p.fullValueFrom = lastDepositAt + PoolConstants.EARLY_EXIT_WINDOW;
         p.pendingWithdrawalShares = l.escrowedShares[account];
         uint256[] storage ids = l.requestIdsOf[account];
         for (uint256 i; i < ids.length; ++i) {

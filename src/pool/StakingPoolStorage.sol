@@ -34,6 +34,15 @@ struct ExitClock {
     uint64 lastPartialSlot;
 }
 
+/// @notice What an account paid for its free shares, in one storage slot. Zero for shares minted as
+///         commission.
+struct CostBasis {
+    /// Deposits minus the part of shares already requested for withdrawal, in wei.
+    uint192 assets;
+    /// Time of the account's last deposit; 0 = never.
+    uint64 lastDepositAt;
+}
+
 /// @title StakingPoolStorage
 /// @notice All pool state in one ERC-7201 namespace, so beacon upgrades can append safely.
 abstract contract StakingPoolStorage is IStakingPool {
@@ -59,7 +68,7 @@ abstract contract StakingPoolStorage is IStakingPool {
         uint256 deadShares;
         mapping(address account => uint256) shares;
         mapping(address account => uint256) escrowedShares;
-        mapping(address account => uint256) costBasis;
+        mapping(address account => CostBasis) costBasis;
         // Accounting (spec 5.2).
         uint256 accountedBalance;
         uint256 reservedAssets;

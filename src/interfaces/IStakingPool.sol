@@ -89,6 +89,10 @@ interface IStakingPool {
         uint256 pendingWithdrawalShares;
         /// CMU this account can claim right now, in wei (finalized, unclaimed requests).
         uint256 claimableAssets;
+        /// Time (Unix seconds) from which a withdrawal request gets the full value: 7 days after
+        /// the last deposit; 0 if the account never deposited. Before it a request for all shares
+        /// is worth min(assets, costBasis).
+        uint64 fullValueFrom;
     }
 
     /// @notice Pool state, in one call, for the "pool detail" screen.
@@ -376,7 +380,8 @@ interface IStakingPool {
 
     /// @notice Moves `shares` from the caller into escrow and opens a withdrawal request. The
     ///         request stops earning rewards now and keeps bearing losses until finalization:
-    ///         its final value is min(value now, value at finalization).
+    ///         its final value is min(value now, value at finalization). Within 7 days of the
+    ///         caller's last deposit it is also at most the cost basis of `shares`.
     /// @dev Never paused. `maxAssets` rounds down; reverts with ZeroAmount if it is zero.
     /// @return requestId Id of the new request.
     function requestWithdraw(uint256 shares) external returns (uint256 requestId);

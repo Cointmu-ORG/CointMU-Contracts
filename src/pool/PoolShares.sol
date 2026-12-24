@@ -3,10 +3,11 @@ pragma solidity 0.8.39;
 
 import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
 import {IStakingPool} from "../interfaces/IStakingPool.sol";
 import {IStakingPoolRegistry} from "../interfaces/IStakingPoolRegistry.sol";
 import {PoolConstants} from "./PoolConstants.sol";
-import {PoolDefaults, StakingPoolStorage} from "./StakingPoolStorage.sol";
+import {CostBasis, PoolDefaults, StakingPoolStorage} from "./StakingPoolStorage.sol";
 
 /// @title PoolShares
 /// @notice Share math, totalAssets and deposits (spec 4, 5.2). Every conversion rounds down, in
@@ -14,6 +15,8 @@ import {PoolDefaults, StakingPoolStorage} from "./StakingPoolStorage.sol";
 ///         reverts, while beacon withdrawals and fee-recipient payouts still arrive (they run no
 ///         code) and are recognised only through an oracle report.
 abstract contract PoolShares is StakingPoolStorage, ReentrancyGuardTransient {
+    using SafeCast for uint256;
+
     /// @inheritdoc IStakingPool
     function deposit() external payable nonReentrant returns (uint256 shares) {
         Layout storage l = _layout();
@@ -27,7 +30,9 @@ abstract contract PoolShares is StakingPoolStorage, ReentrancyGuardTransient {
 
         _mint(msg.sender, shares);
         l.accountedBalance += msg.value;
-        l.costBasis[msg.sender] += msg.value;
+        CostBasis storage basis = l.costBasis[msg.sender];
+        basis.assets += msg.value.toUint192();
+        basis.lastDepositAt = uint64(block.timestamp);
         emit Deposited(msg.sender, msg.value, shares);
     }
 
