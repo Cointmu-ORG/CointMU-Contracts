@@ -32,6 +32,7 @@ abstract contract PoolViews is PoolGovernance {
         s.reportsPaused = _areReportsPaused();
         s.isReportHeld = l.heldReportHash != bytes32(0);
         s.unrecognisedAssets = l.unrecognisedAssets;
+        s.isLossUnresolved = l.lossSeriesRefSlot != 0;
     }
 
     /// @inheritdoc IStakingPool

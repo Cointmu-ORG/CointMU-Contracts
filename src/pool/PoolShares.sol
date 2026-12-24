@@ -19,6 +19,8 @@ abstract contract PoolShares is StakingPoolStorage, ReentrancyGuardTransient {
         Layout storage l = _layout();
         if (_areDepositsPaused()) revert DepositsPaused();
         if (l.heldReportHash != bytes32(0)) revert ReportIsHeld(l.heldRefSlot);
+        // A rejected loss may still be real: no deposits at the old price until a value report applies.
+        if (l.lossSeriesRefSlot != 0) revert LossUnresolved(l.lossSeriesRefSlot);
         if (msg.value < l.minDeposit) revert DepositTooSmall(msg.value, l.minDeposit);
         shares = _toShares(msg.value);
         if (shares == 0) revert ZeroShares();

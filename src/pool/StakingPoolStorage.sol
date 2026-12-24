@@ -93,7 +93,11 @@ abstract contract StakingPoolStorage is IStakingPool {
         uint64 lastValueRefSlot;
         /// Loss that opened the current loss window (spec 5.5), rounded up to gwei; 0 = none.
         uint64 firstHeldLossGwei;
-        bytes32 heldReason;
+        /// First refSlot of the open loss series: losses above the bound reported since, held or
+        /// rejected, with no value report applied in between (spec 5.5); 0 = none.
+        uint64 lossSeriesRefSlot;
+        /// Loss that opened the series, rounded up to gwei.
+        uint64 lossSeriesLossGwei;
         // Withdrawal queue (spec 6).
         mapping(uint256 requestId => WithdrawalRequest) requests;
         mapping(address account => uint256[]) requestIdsOf;

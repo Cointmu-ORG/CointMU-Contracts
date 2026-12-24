@@ -122,6 +122,9 @@ interface IStakingPool {
         bool isReportHeld;
         /// Value above the rise bound at the last report, in wei. Not part of totalAssets.
         uint256 unrecognisedAssets;
+        /// True from the first held loss until a value report applies, also after a rejection.
+        /// Deposits revert meanwhile.
+        bool isLossUnresolved;
     }
 
     /// @notice Oracle report for one frame. Consensus-layer values are taken at `refSlot`.
@@ -202,7 +205,7 @@ interface IStakingPool {
     event ReportHeld(uint64 indexed refSlot, bytes32 reportHash, bytes32 reason, uint256 value, uint256 limit);
 
     /// @notice A held report was applied: confirmed by the guardian or owner, or a loss
-    ///         confirmed by a later report.
+    ///         confirmed by a later report or reported for 10 days.
     event HeldReportConfirmed(uint64 indexed refSlot, address indexed by);
 
     /// @notice A held report was discarded by the guardian or owner.
@@ -289,6 +292,9 @@ interface IStakingPool {
     error ReportIsHeld(uint64 refSlot);
     /// @notice No report is held.
     error NoHeldReport();
+    /// @notice Deposits stay closed after a rejected loss until a value report applies.
+    ///         `firstRefSlot` is the first report of that loss.
+    error LossUnresolved(uint64 firstRefSlot);
     /// @notice The report passed to `confirmHeldReport` is not the held one.
     error HeldReportMismatch(bytes32 heldHash, bytes32 givenHash);
     /// @notice The deposit would mint zero shares.
@@ -465,6 +471,9 @@ interface IStakingPool {
     function confirmHeldReport(OracleReport calldata report) external;
 
     /// @notice Discards the held report. Guardian or owner; open while reports are paused.
+    ///         Deposits stay closed until a value report applies. A loss of about the same size
+    ///         that the oracle keeps reporting for 10 days, with at most 3 days between reports,
+    ///         applies without a further hold.
     function rejectHeldReport() external;
 
     // ---------------------------------------------------------------------------------------

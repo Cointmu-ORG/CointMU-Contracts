@@ -103,6 +103,13 @@ library PoolConstants {
     /// Time after a guardian pause ended before the guardian may pause the same thing again.
     uint64 internal constant GUARDIAN_PAUSE_COOLDOWN = 14 days;
 
+    /// A loss reported for this long applies even if the guardian rejects it each time (spec 5.5).
+    /// Longer than the 7-day timelock, so governance can replace a lying oracle first, and shorter
+    /// than GUARDIAN_PAUSE_COOLDOWN, so pauses cannot postpone it for ever.
+    uint256 internal constant LOSS_SERIES_DURATION = 10 days;
+    /// Longest silence between two loss reports of one series.
+    uint256 internal constant LOSS_SERIES_MAX_GAP = 3 days;
+
     // Reasons of ReportHeld.
     bytes32 internal constant REASON_MAX_LOSS = keccak256("MAX_LOSS");
 

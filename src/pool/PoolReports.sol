@@ -43,6 +43,7 @@ abstract contract PoolReports is PoolWithdrawals {
         _checkReport(report);
 
         emit HeldReportConfirmed(report.refSlot, msg.sender);
+        _layout().lossSeriesRefSlot = 0;
         _applyReport(report, _assess(report));
     }
 
@@ -63,7 +64,8 @@ abstract contract PoolReports is PoolWithdrawals {
         returns (bytes32 reportHash, uint64 refSlot, uint64 firstHeldRefSlot, bytes32 reason)
     {
         Layout storage l = _layout();
-        return (l.heldReportHash, l.heldRefSlot, l.firstHeldRefSlot, l.heldReason);
+        bytes32 heldReason = l.heldReportHash == bytes32(0) ? bytes32(0) : PoolConstants.REASON_MAX_LOSS;
+        return (l.heldReportHash, l.heldRefSlot, l.firstHeldRefSlot, heldReason);
     }
 
     /// @inheritdoc IStakingPool
@@ -104,7 +106,6 @@ abstract contract PoolReports is PoolWithdrawals {
         l.heldReportHash = bytes32(0);
         l.heldRefSlot = 0;
         l.firstHeldRefSlot = 0;
-        l.heldReason = bytes32(0);
         l.firstHeldLossGwei = 0;
     }
 

@@ -367,7 +367,7 @@ contract UpgradeTest is SystemContracts {
             uint256(heldRefSlot) | (uint256(heldRefSlot) << 64) | (uint256(heldRefSlot) << 128) | (heldLossGwei << 192),
             "heldRefSlot | firstHeldRefSlot | lastValueRefSlot | firstHeldLossGwei"
         );
-        assertEq(_word(22), uint256(keccak256("MAX_LOSS")), "heldReason");
+        assertEq(_word(22), uint256(heldRefSlot) | (heldLossGwei << 64), "lossSeriesRefSlot | lossSeriesLossGwei");
         // Withdrawal queue.
         bytes32 firstRequest = _mapSlot(bytes32(uint256(1)), 23);
         assertEq(

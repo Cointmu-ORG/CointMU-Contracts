@@ -68,7 +68,8 @@ library ReportChecks {
     ///         validator statuses; while a report is held it reverts ReportIsHeld. Any other
     ///         report is a value report: a rise above the bound applies up to the bound and
     ///         the rest stays unrecognised until later reports; a loss above the bound is held
-    ///         unless it confirms an earlier held loss of about the same size.
+    ///         unless it confirms an earlier held loss of about the same size, or losses of that
+    ///         size were reported for LOSS_SERIES_DURATION.
     /// @dev Called only by submitReport. A held report also starts a new frame, so nothing but
     ///      the guardian, the owner or a fresh report one frame later resolves it.
     /// @return applies False when the report was held.
@@ -93,7 +94,8 @@ library ReportChecks {
 
         applies = true;
         if (a.rewards > 0) _boundRise(l, a, uint256(r.refSlot - riseBase) * secondsPerSlot);
-        else if (a.rewards < 0) applies = _boundLoss(l, r, a);
+        else if (a.rewards < 0) applies = _boundLoss(l, r, a, anchor, secondsPerSlot);
+        if (applies) l.lossSeriesRefSlot = 0;
         bounded = a;
     }
 
@@ -124,20 +126,33 @@ library ReportChecks {
         a.rewards = limit.toInt256();
     }
 
-    function _boundLoss(StakingPoolStorage.Layout storage l, IStakingPool.OracleReport calldata r, Assessment memory a)
-        private
-        returns (bool applies)
-    {
+    /// @param anchor refSlot of the previous value report, applied or held; 0 = none.
+    function _boundLoss(
+        StakingPoolStorage.Layout storage l,
+        IStakingPool.OracleReport calldata r,
+        Assessment memory a,
+        uint64 anchor,
+        uint256 secondsPerSlot
+    ) private returns (bool applies) {
         uint256 loss = uint256(-a.rewards);
         uint256 limit = ReportMath.maxLoss(a.pre, l.params.maxLossBps);
         if (loss <= limit) return true;
 
+        // Rejections clear the hold but not the series. A long silence ends it: time in which
+        // nobody reported the loss, such as a pause, does not count.
+        bool isInSeries = l.lossSeriesRefSlot != 0 && _isAboutAsLarge(loss, l.lossSeriesLossGwei, limit)
+            && uint256(r.refSlot - anchor) * secondsPerSlot <= PoolConstants.LOSS_SERIES_MAX_GAP;
         bool isConfirmingLoss =
             _isInLossWindow(l, loss, limit) && r.refSlot >= l.firstHeldRefSlot + l.params.lossConfirmSlots;
-        if (isConfirmingLoss) {
+        if (
+            isConfirmingLoss
+                || (isInSeries
+                    && uint256(r.refSlot - l.lossSeriesRefSlot) * secondsPerSlot >= PoolConstants.LOSS_SERIES_DURATION)
+        ) {
             emit IStakingPool.HeldReportConfirmed(r.refSlot, msg.sender);
             return true;
         }
+        if (!isInSeries) (l.lossSeriesRefSlot, l.lossSeriesLossGwei) = (r.refSlot, _ceilGwei(loss));
         _hold(l, r, loss, limit);
         return false;
     }
@@ -152,12 +167,11 @@ library ReportChecks {
     ) private {
         if (!_isInLossWindow(l, loss, limit)) {
             l.firstHeldRefSlot = r.refSlot;
-            l.firstHeldLossGwei = Math.ceilDiv(loss, PoolConstants.WEI_PER_GWEI).toUint64();
+            l.firstHeldLossGwei = _ceilGwei(loss);
         }
         bytes32 reportHash = keccak256(abi.encode(r));
         l.heldReportHash = reportHash;
         l.heldRefSlot = r.refSlot;
-        l.heldReason = PoolConstants.REASON_MAX_LOSS;
         emit IStakingPool.ReportHeld(r.refSlot, reportHash, PoolConstants.REASON_MAX_LOSS, loss, limit);
     }
 
@@ -168,7 +182,14 @@ library ReportChecks {
         view
         returns (bool)
     {
-        return
-            l.heldReportHash != bytes32(0) && loss <= uint256(l.firstHeldLossGwei) * PoolConstants.WEI_PER_GWEI + limit;
+        return l.heldReportHash != bytes32(0) && _isAboutAsLarge(loss, l.firstHeldLossGwei, limit);
+    }
+
+    function _isAboutAsLarge(uint256 loss, uint64 earlierLossGwei, uint256 limit) private pure returns (bool) {
+        return loss <= uint256(earlierLossGwei) * PoolConstants.WEI_PER_GWEI + limit;
+    }
+
+    function _ceilGwei(uint256 amount) private pure returns (uint64) {
+        return Math.ceilDiv(amount, PoolConstants.WEI_PER_GWEI).toUint64();
     }
 }

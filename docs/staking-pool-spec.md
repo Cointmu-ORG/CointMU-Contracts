@@ -453,7 +453,7 @@ When a bound is broken:
 | Case | Result | Released by |
 |---|---|---|
 | Rise above the maximum, from EL income, CL balances or both | **Applied up to the maximum.** All of `elReceivedWei` enters the buffer. The excess becomes `unrecognisedAssets`, outside `totalAssets`. Every value report computes it again from the full balances, so later reports recognise it within their own maximum, and a loss uses it up before it touches the price. Continuations leave it alone | Automatic |
-| Drop above the maximum | **Held** (reason `MAX_LOSS`) | Applied automatically by a later report, at least `LOSS_CONFIRM_SLOTS` (D13: 2 frames) after the first held `refSlot`, that still breaks the loss bound and exceeds the loss that opened the window by at most `MAX_LOSS_BPS` of the pool. A larger loss opens a new window. Or the guardian or owner confirms early, or rejects |
+| Drop above the maximum | **Held** (reason `MAX_LOSS`) | Applied automatically by a later report, at least `LOSS_CONFIRM_SLOTS` (D13: 2 frames) after the first held `refSlot`, that still breaks the loss bound and exceeds the loss that opened the window by at most `MAX_LOSS_BPS` of the pool. A larger loss opens a new window. Or the guardian or owner confirms early, or rejects; a rejected loss that keeps being reported applies after 10 days (below) |
 
 While a report is held (`poolSummary().isReportHeld`, `heldReport()`):
 
@@ -469,6 +469,22 @@ While a report is held (`poolSummary().isReportHeld`, `heldReport()`):
     the first held `refSlot`, unless the new loss exceeds the one that opened the window by more
     than `MAX_LOSS_BPS` of the pool: then a new window opens. A loss that grows that fast every
     frame waits for the guardian.
+
+**A rejected loss.** A rejection can be wrong, so it settles nothing by itself:
+
+- `deposit` stays closed (`LossUnresolved`, `poolSummary().isLossUnresolved`) until a value report
+  applies. Otherwise new users could pay the old price for a pool that has lost value.
+- The first loss above the bound opens a *series*. Rejections do not end it. If the oracle still
+  reports the loss 10 days after the first report, that report applies without another hold. The
+  loss may exceed the first one by at most `MAX_LOSS_BPS` of the pool; a larger one starts a new
+  series.
+- A series ends when any value report applies, or when more than 3 days pass between two loss
+  reports. So time without reports, such as a pause, does not count towards the 10 days.
+
+10 days is longer than the 7-day timelock: against a lying oracle, the owner replaces it within that
+time, or the guardian pauses reports, which ends the series. It is shorter than the 14-day cooldown
+between guardian pauses, so a guardian that rejects and pauses all it can delays a real loss by at
+most about 34 days, and by less once it is replaced (12.3).
 
 The guardian (the 2-of-3 maintainers multisig) confirms a held report, together with the oracle
 quorum that submitted it (D17). The timelocked owner can also confirm, but only after its delay;
@@ -1034,10 +1050,11 @@ keep working.
 | Oracle quorum | Only ever send partial batches: leave some confirmed, invalid, exited or dropped ids out, frame after frame | Confirmed keys wait to be staked (the buffer earns nothing); exited validators still count as `ExitRequested` or `Staked`, so the forced-exit shortfall (7.1) counts their 32 CMU as still coming and forced exits trigger late or pick an exited key (the caller's fee is wasted); dropped exits are not retried | Balances are pool-wide (5.3 snapshot rules), so value stays exact whatever the lists hold; monitors compare each report's lists with the beacon chain; the guardian pauses reports and the owner replaces the oracle | Liveness only, like withholding reports; no CMU is mispriced |
 | Oracle quorum (or a real hold) | A held report blocks continuations | Status updates (confirmations, exits, dropped exits) wait; staking of confirmed keys and the forced-exit count lag | The guardian confirms or rejects at once; otherwise a value report one frame later replaces or confirms the hold (5.3, 5.5) | **Accepted cost:** updates wait up to one frame, or `LOSS_CONFIRM_SLOTS` for a held loss the guardian leaves alone. No value is lost |
 | Oracle quorum | Large fake rise | Same as a misreport within the bounds | Recognised only up to the bound per frame (5.5); the next honest report drops the rest | As above |
-| Oracle quorum | Large fake loss | Step change in price | Held (5.5); the guardian rejects it | A fake loss applies if a second fake report lands `LOSS_CONFIRM_SLOTS` later and the guardian has not acted |
+| Oracle quorum | Large fake loss | Step change in price | Held (5.5); the guardian rejects it | A fake loss applies if a second fake report lands `LOSS_CONFIRM_SLOTS` later and the guardian has not acted, or if the quorum repeats it for 10 days and governance neither replaces it nor pauses reports (5.5) |
 | Oracle quorum | Confirm a front-run key | 31 CMU staked into a foreign validator | Vetted key limit; credential proofs (D15) | Until v1.1 |
 | Oracle quorum | Stop reporting | No finalization; withdrawals stall | Owner replaces the oracle (timelock) | Stall for the timelock delay (D3) |
 | Guardian | Confirm a fake held report together with a compromised oracle | Step change in price | Needs both to collude; owner replaces both | Collusion (D17) |
+| Guardian | Reject every report of a real loss | Leavers overpaid at the old price, if the oracle finalizes tickets meanwhile | Deposits stay closed; the loss applies after 10 days of reports (5.5) | The oracle should not raise `finalizeUpToRequestId` while a loss is unresolved |
 | Guardian | Pause deposits or reports, and cancel every timelock operation | Liveness only | The pause ends after 14 days, with a 14-day cooldown (12.1); the guardian cannot block its replacement, which ends the pause (12.3); withdrawal requests, claims and exits are never paused | Finalization stalls for up to 7 days after governance reacts, 14 at most, and the guardian can repeat it after the cooldown until it is replaced |
 | Proposer Safe | Replace the guardian, then schedule a malicious operation | Total loss | Each step waits 7 days, both are public (12.3) | Users have 14 days to leave |
 | Owner / timelock | Malicious upgrade or parameter change | Total loss | Delay of at least the worst-case withdrawal time, guardian cancels, public announcement (12.3) | Users who cannot exit within the delay |
@@ -1054,7 +1071,7 @@ keep working.
 | Screen | Calls | Events |
 |---|---|---|
 | Pool list | `registry.getPools(offset, limit)`; filter `Delisted` | `PoolCreated`, `PoolStatusChanged` |
-| Pool detail | `pool.poolSummary()` (show a banner when `isReportHeld`); `pool.getValidators(offset, limit)` | `ReportApplied`: share price after each report = `totalAssets / totalShares`; APR from two reports' prices and timestamps. `unrecognisedAssets` (also in `poolSummary()`): show it apart, as value not yet in the share price. `ReportHeld`, `HeldReportConfirmed`, `HeldReportRejected` |
+| Pool detail | `pool.poolSummary()` (show a banner when `isReportHeld` or `isLossUnresolved`; deposits are closed in both cases); `pool.getValidators(offset, limit)` | `ReportApplied`: share price after each report = `totalAssets / totalShares`; APR from two reports' prices and timestamps. `unrecognisedAssets` (also in `poolSummary()`): show it apart, as value not yet in the share price. `ReportHeld`, `HeldReportConfirmed`, `HeldReportRejected` |
 | My position | `pool.positionOf(account)`: shares, value, cost basis, pending shares, claimable | |
 | Estimated rewards | Earned so far = `assets - costBasis` (negative after losses); projected = `assets × APR` from `ReportApplied` | `ReportApplied` |
 | Pending withdrawals | `pool.withdrawalRequestIdsOf(account, offset, limit)`; `getWithdrawalRequest(id)`; `lastFinalizedRequestId()`; `lastFinalizedCumulativeMaxAssets()`; `forcedExitEligibleAt()`. For a "speed up" button: `forcedExitCount()` and `exitRequestFee()` (the cost is `count × fee`, paid by the user) | `WithdrawalRequested`, `WithdrawalFinalized`, `WithdrawalClaimed` |

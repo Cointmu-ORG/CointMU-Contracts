@@ -458,7 +458,8 @@ contract PoolReportsTest is PoolFixture {
         pool.rejectHeldReport();
         (bytes32 heldHash,,,) = pool.heldReport();
         assertEq(heldHash, bytes32(0));
-        _deposit(bob, 1 ether); // deposits work again
+        _submit(_reportAfter(12 hours));
+        _deposit(bob, 1 ether); // deposits work again after a value report (LossSeries.t.sol)
     }
 
     function test_held_byOthers_unauthorized() public {
