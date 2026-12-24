@@ -118,6 +118,8 @@ abstract contract StakingPoolStorage is IStakingPool {
         uint32 stakedValidators;
         uint32 pendingValidators;
         uint32 exitingValidators;
+        /// Ids of removed keys that never got a deposit; `addValidators` reuses them, last first.
+        uint256[] freeValidatorIds;
         // Last on purpose: PoolDefaults may grow at its end only while no field follows it.
         PoolDefaults params;
     }

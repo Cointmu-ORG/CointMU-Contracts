@@ -129,6 +129,99 @@ contract PoolValidatorsTest is PoolFixture {
         pool.addValidators(pubkeys, signatures);
     }
 
+    // ---------------------------------------------------------------------------------------
+    // Slots of removed keys
+    // ---------------------------------------------------------------------------------------
+
+    function _remove(uint256[] memory ids) internal {
+        vm.prank(operator);
+        pool.removeValidators(ids);
+    }
+
+    function _addSalted(uint256 count, uint256 salt) internal returns (bytes[] memory pubkeys) {
+        bytes[] memory signatures;
+        (pubkeys, signatures) = _keys(count, salt);
+        vm.prank(operator);
+        pool.addValidators(pubkeys, signatures);
+    }
+
+    function test_removedKeys_freeTheirSlots() public {
+        _add(16);
+        _remove(_ids(4, 3));
+        bytes[] memory pubkeys = _addSalted(3, 50);
+
+        assertEq(pool.validatorCount(), 16, "no new slot");
+        // Last freed, first used.
+        for (uint256 i; i < 3; ++i) {
+            IStakingPool.Validator memory v = pool.getValidator(6 - i);
+            assertEq(v.pubkey, pubkeys[i]);
+            assertEq(uint8(v.status), uint8(IStakingPool.ValidatorStatus.Registered));
+        }
+        (, uint32 pending,) = pool.exposed_validatorCounts();
+        assertEq(pending, 16);
+
+        (bytes[] memory more, bytes[] memory signatures) = _keys(1, 51);
+        vm.prank(operator);
+        vm.expectRevert(abi.encodeWithSelector(IStakingPool.VettedKeyLimitExceeded.selector, 16));
+        pool.addValidators(more, signatures);
+    }
+
+    function test_removedKeys_mixReusedAndNewSlots() public {
+        _add(3);
+        _remove(_one(1));
+        bytes[] memory pubkeys = _addSalted(2, 50);
+        assertEq(pool.getValidator(1).pubkey, pubkeys[0]);
+        assertEq(pool.getValidator(3).pubkey, pubkeys[1]);
+        assertEq(pool.validatorCount(), 4);
+    }
+
+    /// @dev However often keys are added and removed, the array the forced exit scans stays
+    ///      within the limit.
+    function test_removedKeys_churnNeverGrowsTheArray() public {
+        for (uint256 i; i < 20; ++i) {
+            _addSalted(16, 100 + i);
+            _remove(_ids(0, 16));
+        }
+        assertEq(pool.validatorCount(), 16);
+        _addSalted(16, 200);
+    }
+
+    function test_removedKeys_cannotBeAddedAgain() public {
+        _add(1);
+        _remove(_one(0));
+        (bytes[] memory pubkeys, bytes[] memory signatures) = _keys(1, 0);
+        vm.prank(operator);
+        vm.expectRevert(abi.encodeWithSelector(IStakingPool.DuplicatePubkey.selector, pubkeys[0]));
+        pool.addValidators(pubkeys, signatures);
+    }
+
+    /// @dev The oracle found foreign credentials: the pool did deposit, so the record stays.
+    function test_invalidKeyWithADeposit_keepsItsSlot() public {
+        uint256[] memory ids = _add(1);
+        _deposit(alice, 10 ether);
+        vm.prank(operator);
+        pool.predeposit(ids);
+        IStakingPool.OracleReport memory r = _reportAfter(1 days);
+        r.invalidValidatorIds = ids;
+        _submit(r);
+        assertEq(uint8(_status(0)), uint8(IStakingPool.ValidatorStatus.Invalid));
+        _addSalted(1, 50);
+        assertEq(pool.validatorCount(), 2);
+        assertEq(pool.getValidator(0).depositedGwei, 1e9);
+    }
+
+    /// @dev The deposit uses the new key's own signature, not the one stored before.
+    function test_reusedSlot_depositsTheNewKey() public {
+        _add(1);
+        _remove(_one(0));
+        bytes[] memory pubkeys = _addSalted(1, 50);
+        _deposit(alice, 10 ether);
+        vm.expectEmit(address(pool));
+        emit IStakingPool.ValidatorDeposited(0, pubkeys[0], 1e9, true);
+        vm.prank(operator);
+        pool.predeposit(_one(0));
+    }
+
     function test_removeValidators_onlyRegistered() public {
         uint256[] memory ids = _add(2);
         vm.expectEmit(true, false, false, true, address(pool));

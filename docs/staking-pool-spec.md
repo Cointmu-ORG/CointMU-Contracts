@@ -876,6 +876,10 @@ Defences:
    EIP-4788 proof) that the beacon validator has the pool's credentials. A front-run key is
    marked `Invalid`.
 4. **Vetted key limit.** The owner caps how many keys the operator may add (`VETTED_KEY_LIMIT`).
+   Removing a key that never got a deposit frees its slot: the next key added takes over its id, so
+   indexers must follow `ValidatorAdded`. A new operator can thus clear the keys the old one left. A key
+   with a pre-deposit keeps its slot for good. Raise the limit in small steps, as keys are used, never
+   straight to the maximum: an operator can waste every slot it is given, at 1 CMU of the pool each.
    This bounds both the 1 CMU exposure and bad keys. It also bounds the forced-exit scan
    (7.1), so `setParameter` and `initialize` refuse more than **1 500** keys
    (`MAX_VETTED_KEY_LIMIT`). The worst-case `triggerForcedExits` costs about 5 400 gas per key:
@@ -928,6 +932,7 @@ stateDiagram-v2
     Staked --> Exited: report (slashed: protocol exit)
     ExitRequested --> Exited: report (balance swept)
     Exited --> [*]
+    Invalid --> Registered: addValidators reuses the id (removed keys only)
     Invalid --> [*]
 ```
 

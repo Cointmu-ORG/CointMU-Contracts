@@ -92,19 +92,24 @@ contract UpgradeTest is SystemContracts {
     }
 
     /// @dev Puts a value in every field of the layout: a deposit; a validator through predeposit,
-    ///      confirmation and stake; a finalized and a pending withdrawal request; a partial
+    ///      confirmation and stake; a removed key; a finalized and a pending withdrawal request; a partial
     ///      withdrawal; a held report; paused deposits; a pending commission increase.
     function _history() internal {
         vm.prank(alice);
         pool.deposit{value: 100 ether}();
 
-        bytes[] memory pubkeys = new bytes[](1);
-        bytes[] memory signatures = new bytes[](1);
+        bytes[] memory pubkeys = new bytes[](2);
+        bytes[] memory signatures = new bytes[](2);
         pubkeys[0] = abi.encodePacked(keccak256("key"), bytes16(0));
+        pubkeys[1] = abi.encodePacked(keccak256("removed key"), bytes16(0));
         signatures[0] = abi.encodePacked(keccak256("a"), keccak256("b"), keccak256("c"));
+        signatures[1] = signatures[0];
         uint256[] memory ids = new uint256[](1);
         vm.startPrank(operator);
         pool.addValidators(pubkeys, signatures);
+        ids[0] = 1;
+        pool.removeValidators(ids);
+        ids[0] = 0;
         pool.predeposit(ids);
         vm.stopPrank();
 
@@ -409,20 +414,22 @@ contract UpgradeTest is SystemContracts {
             "stakedValidators | pendingValidators | exitingValidators"
         );
         assertEq(s.stakedValidators, 1, "one staked validator in the history");
+        assertEq(_word(35), 1, "freeValidatorIds.length");
+        assertEq(_at(keccak256(abi.encode(uint256(STORAGE_SLOT) + 35))), 1, "freeValidatorIds[0]");
         // Parameters, last on purpose.
         assertEq(
-            _word(35),
+            _word(36),
             uint256(d.commissionTimelock) | (uint256(d.forcedExitDelay) << 64) | (uint256(d.bufferTargetBps) << 128)
                 | (uint256(d.vettedKeyLimit) << 144) | (uint256(d.maxRewardAprBps) << 176)
                 | (uint256(d.maxLossBps) << 208),
             "params word 0"
         );
         assertEq(
-            _word(36),
+            _word(37),
             uint256(d.maxReportGap) | (uint256(d.lossConfirmSlots) << 64) | (uint256(d.minExitAge) << 128)
                 | (uint256(d.exitRequestTimeout) << 192),
             "params word 1"
         );
-        assertEq(_word(37), 0, "nothing after params");
+        assertEq(_word(38), 0, "nothing after params");
     }
 }

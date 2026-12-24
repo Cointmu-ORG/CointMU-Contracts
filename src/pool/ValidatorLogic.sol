@@ -18,7 +18,8 @@ import {ValidatorState} from "./ValidatorState.sol";
 library ValidatorLogic {
     using ValidatorState for StakingPoolStorage.Layout;
 
-    /// @notice Stores new keys (spec 10.1). The caller checked role and pause.
+    /// @notice Stores new keys (spec 10.1), in the slots of removed ones first. The caller checked
+    ///         role and pause.
     function addValidators(StakingPoolStorage.Layout storage l, bytes[] calldata pubkeys, bytes[] calldata signatures)
         external
     {
@@ -26,18 +27,21 @@ library ValidatorLogic {
         if (count == 0) revert IStakingPool.ZeroAmount();
         if (signatures.length != count) revert IStakingPool.InvalidKeyData(Math.min(count, signatures.length));
         uint256 limit = l.params.vettedKeyLimit;
-        if (l.validators.length + count > limit) revert IStakingPool.VettedKeyLimitExceeded(limit);
+        if (l.validators.length - l.freeValidatorIds.length + count > limit) {
+            revert IStakingPool.VettedKeyLimitExceeded(limit);
+        }
         for (uint256 i; i < count; ++i) {
             _addValidator(l, i, pubkeys[i], signatures[i]);
         }
     }
 
-    /// @notice Marks Registered keys Invalid.
+    /// @notice Marks Registered keys Invalid and frees their slots.
     function removeValidators(StakingPoolStorage.Layout storage l, uint256[] calldata validatorIds) external {
         for (uint256 i; i < validatorIds.length; ++i) {
             uint256 id = validatorIds[i];
             l.requireStatus(id, IStakingPool.ValidatorStatus.Registered);
             l.setStatus(id, IStakingPool.ValidatorStatus.Invalid);
+            l.freeValidatorIds.push(id);
             emit IStakingPool.ValidatorInvalidated(id, l.validators[id].pubkey);
         }
     }
@@ -146,16 +150,21 @@ library ValidatorLogic {
         if (l.isPubkeyUsed[pubkeyHash]) revert IStakingPool.DuplicatePubkey(pubkey);
         l.isPubkeyUsed[pubkeyHash] = true;
 
+        IStakingPool.Validator memory v = IStakingPool.Validator({
+            pubkey: pubkey,
+            status: IStakingPool.ValidatorStatus.Registered,
+            depositedGwei: 0,
+            updatedAt: uint64(block.timestamp)
+        });
         uint256 id = l.validators.length;
-        l.validators
-            .push(
-                IStakingPool.Validator({
-                    pubkey: pubkey,
-                    status: IStakingPool.ValidatorStatus.Registered,
-                    depositedGwei: 0,
-                    updatedAt: uint64(block.timestamp)
-                })
-            );
+        uint256 free = l.freeValidatorIds.length;
+        if (free == 0) {
+            l.validators.push(v);
+        } else {
+            id = l.freeValidatorIds[free - 1];
+            l.freeValidatorIds.pop();
+            l.validators[id] = v;
+        }
         l.signatures[id] = signature;
         ++l.pendingValidators;
         emit IStakingPool.ValidatorAdded(id, pubkey);

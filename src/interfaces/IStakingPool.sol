@@ -393,10 +393,12 @@ interface IStakingPool {
     /// @notice Adds validator keys. Each signature must be the BLS deposit signature over
     ///         (pubkey, withdrawalCredentials(), 1 CMU), the pre-deposit message.
     /// @dev The pool builds the withdrawal credentials and the deposit data root itself; the
-    ///      operator cannot supply either. Reverts above the vetted key limit.
+    ///      operator cannot supply either. Reverts above the vetted key limit. A removed key's id is
+    ///      given to a new key, so follow ValidatorAdded instead of assuming one key per id.
     function addValidators(bytes[] calldata pubkeys, bytes[] calldata signatures) external;
 
-    /// @notice Marks Registered keys Invalid so they are never deposited.
+    /// @notice Marks Registered keys Invalid so they are never deposited. Their slots no longer
+    ///         count towards the vetted key limit; the keys themselves cannot be added again.
     function removeValidators(uint256[] calldata validatorIds) external;
 
     /// @notice Sends the 1 CMU pre-deposit for Registered keys. At most 1 CMU per key is at risk
