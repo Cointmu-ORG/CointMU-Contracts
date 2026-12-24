@@ -73,7 +73,9 @@ beacon node must be checked by hand.
       | seconds per slot | 6 | `SLOT_DURATION_MS` 6000 |
 
       **Before any chain 1912 deploy, re-check these values against chain 1912's beacon
-      config.** They are compiled into the pool and its libraries.
+      config.** They are compiled into the pool and its libraries. Also set `maxRewardAprBps` from
+      the stake expected there (spec 5.5): `DeployStaking` refuses a chain 1912 deployment without
+      `expectedStakeGwei`, or with a bound that does not fit it.
 - [ ] `forge test` passes on the commit you deploy, including `test/script/DeployDevnet.t.sol`.
 
 ## The command

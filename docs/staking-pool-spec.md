@@ -422,6 +422,20 @@ The price of the high bound is a weaker limit on a dishonest oracle: up to 1.45 
 after a 7-day gap, against 0.02 % and 0.29 % at 1500 bps. Lower it through the timelock as the total
 stake grows.
 
+**The bound is set per network, never inherited.** 1500 bps fits only a stake of about 5M CMU or more
+at 6 s slots. Chain 1912 starts small too, so its deployment must set `maxRewardAprBps` itself,
+from the total effective stake expected when pools start:
+
+```
+full rewards (bps a year) = 64 × 10 000 × (seconds per year / seconds per epoch) / √(stake in gwei)
+maxRewardAprBps           = 1.5 × full rewards
+```
+
+`DeployStaking` enforces it: on chain 1912 it reverts without `expectedStakeGwei`, and everywhere it
+is set it refuses a bound outside 1 to 2 times the full rewards. There is no deploy script for
+chain 1912 yet; one must go through `DeployStaking`. Measure real rewards before the deployment and
+again as the stake grows.
+
 **Monitoring.** Watch `unrecognisedAssets` in `ReportApplied` in both directions. A rise is a
 top-up, a false report, or a bound that is too low. A fall is either normal recognition or a loss,
 and a loss it absorbs holds nothing and leaves `rewards` at zero or above. So alert when `rewards`
@@ -1088,7 +1102,7 @@ Decided by the maintainers on **2026-12-06**.
 | D10 | Execution-layer fee recipient | Operators set the pool address as fee recipient; the oracle flags blocks that pay elsewhere | Fees go to the pool only if the operator configures it; not enforceable on-chain |
 | D11 | ABI package name | `@cointmu/contracts-abi` on npm. The maintainers must create the npm organization `cointmu` first | Section 14 |
 | D12 | License and source verification | **Decided 2026-12-06: MIT**, applied now (`LICENSE`, SPDX `MIT`; the repo is public). Explorer verification at deployment, once the explorer supports it | Public source helps users trust the pool |
-| D13 | Report frame, bounds and exit timings | Keep the values below for now. **To revisit after the rehearsal** (section 18). Frame 225 epochs; `MAX_REWARD_APR_BPS` 1500 (devnet 106 000, 1.5 times measured rewards); `MAX_REPORT_GAP` 7 days; `MAX_LOSS_BPS` 500; `LOSS_CONFIRM_SLOTS` 2 frames; `BUFFER_TARGET_BPS` 500; `forcedExitDelay` 3 days (devnet 1 h); `MIN_EXIT_AGE` activation + 256 epochs; `EXIT_REQUEST_TIMEOUT` 1 frame after the expected exit epoch; `seedAssets` 1 CMU; `virtualShares` 10**3 | Tighter bounds are safer against the oracle but hold more real events |
+| D13 | Report frame, bounds and exit timings | Keep the values below for now. **To revisit after the rehearsal** (section 18). Frame 225 epochs; `MAX_REWARD_APR_BPS` 1500 (devnet 106 000, 1.5 times measured rewards; chain 1912 must set its own from the expected stake, 5.5); `MAX_REPORT_GAP` 7 days; `MAX_LOSS_BPS` 500; `LOSS_CONFIRM_SLOTS` 2 frames; `BUFFER_TARGET_BPS` 500; `forcedExitDelay` 3 days (devnet 1 h); `MIN_EXIT_AGE` activation + 256 epochs; `EXIT_REQUEST_TIMEOUT` 1 frame after the expected exit epoch; `seedAssets` 1 CMU; `virtualShares` 10**3 | Tighter bounds are safer against the oracle but hold more real events |
 | D14 | High-water mark for commission | Yes | Operator does not earn commission on recovering its own losses |
 | D15 | Proofs against beacon roots (EIP-4788) | v1: oracle plus bounds. v1.1: credential and slashed/exit proofs. Optimistic balance challenges are decided after v1 | Section 5.7: less trust, against gas, fork maintenance and prover infrastructure |
 | D16 | Fee reimbursement for forced exits | None: the caller pays from `msg.value` | A reimbursement would open a drain path on the pool |

@@ -133,12 +133,15 @@ contract DeployDevnet is Script {
         cfg.treasury = inputs.treasury;
         cfg.oracle = inputs.oracle;
         cfg.seedAssets = SEED_ASSETS;
+        cfg.expectedStakeGwei = EXPECTED_STAKE_GWEI;
         cfg.defaults = _devnetDefaults();
     }
 
     /// @dev 1.5 times the consensus rewards measured with 64 validators: 706 % a year over 18 h
     ///      without an outage, 2026-12-23 (spec 5.5). Lower it as the stake grows.
     uint32 internal constant MAX_REWARD_APR_BPS = 106_000;
+    /// @dev Effective stake of the 64 genesis validators, 2026-12-24.
+    uint256 internal constant EXPECTED_STAKE_GWEI = 2062e9;
 
     /// @notice D13 values with the devnet's one-hour commission timelock (D2) and forced exit
     ///         delay; vetted key limit 16 (A10); exit timings per plan A5 with 6 s slots.

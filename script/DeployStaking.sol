@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.39;
 
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {TimelockController} from "@openzeppelin/contracts/governance/TimelockController.sol";
 import {UpgradeableBeacon} from "@openzeppelin/contracts/proxy/beacon/UpgradeableBeacon.sol";
 import {ICommissionSplitter} from "../src/interfaces/ICommissionSplitter.sol";
 import {OracleCommittee} from "../src/oracle/OracleCommittee.sol";
+import {PoolConstants} from "../src/pool/PoolConstants.sol";
 import {StakingPool} from "../src/pool/StakingPool.sol";
 import {PoolDefaults} from "../src/pool/StakingPoolStorage.sol";
 import {StakingPoolRegistry} from "../src/registry/StakingPoolRegistry.sol";
@@ -33,6 +35,10 @@ struct DeployConfig {
     uint8 committeeQuorum;
     /// CMU each pool is seeded with (D13: 1 CMU).
     uint256 seedAssets;
+    /// Total effective stake expected on the network when pools start, in gwei.
+    /// `defaults.maxRewardAprBps` must fit it (spec 5.5). Required on chain 1912; 0 skips the
+    /// check elsewhere.
+    uint256 expectedStakeGwei;
     PoolDefaults defaults;
 }
 
@@ -60,10 +66,19 @@ library DeployStaking {
     /// D4, A4: the mainnet timelock delay is at least 7 days.
     uint256 internal constant MAINNET_MIN_TIMELOCK_DELAY = 7 days;
 
+    /// Beacon config BASE_REWARD_FACTOR, the same in every preset. Re-check it per network.
+    uint256 internal constant BASE_REWARD_FACTOR = 64;
+    /// The rise bound is 1 to 2 times the full rewards at the expected stake; aim for 1.5.
+    uint256 internal constant MAX_REWARD_MARGIN = 2;
+
     error TimelockDelayTooShort(uint256 delay, uint256 minimum);
     /// The oracle must be set exactly one way: a committee, or a single address.
     error InvalidOracleConfig(address oracle, uint256 committeeMembers);
     error ZeroAddress(string what);
+    /// Chain 1912 needs `expectedStakeGwei`: no default rise bound is right for every network.
+    error ExpectedStakeMissing();
+    /// `maxRewardAprBps` does not fit the rewards at `expectedStakeGwei`.
+    error RewardBoundMismatch(uint256 maxRewardAprBps, uint256 minimum, uint256 maximum);
     /// A post-deploy check failed; `what` names it.
     error WiringMismatch(string what);
 
@@ -145,6 +160,7 @@ library DeployStaking {
         if (block.chainid == MAINNET_CHAIN_ID && cfg.timelockDelay < MAINNET_MIN_TIMELOCK_DELAY) {
             revert TimelockDelayTooShort(cfg.timelockDelay, MAINNET_MIN_TIMELOCK_DELAY);
         }
+        _checkRewardBound(cfg);
         if (cfg.deployer == address(0)) revert ZeroAddress("deployer");
         if (cfg.proposer == address(0)) revert ZeroAddress("proposer");
         if (cfg.guardian == address(0)) revert ZeroAddress("guardian");
@@ -152,6 +168,27 @@ library DeployStaking {
         if (hasCommittee == (cfg.oracle != address(0))) {
             revert InvalidOracleConfig(cfg.oracle, cfg.committeeMembers.length);
         }
+    }
+
+    /// @dev A bound below the real rewards leaves them unrecognised, and one far above them
+    ///      weakens the limit on the oracle (spec 5.5).
+    function _checkRewardBound(DeployConfig memory cfg) private view {
+        if (cfg.expectedStakeGwei == 0) {
+            if (block.chainid == MAINNET_CHAIN_ID) revert ExpectedStakeMissing();
+            return;
+        }
+        uint256 full = fullRewardAprBps(cfg.expectedStakeGwei, cfg.secondsPerSlot);
+        uint256 bound = cfg.defaults.maxRewardAprBps;
+        if (bound < full || bound > full * MAX_REWARD_MARGIN) {
+            revert RewardBoundMismatch(bound, full, full * MAX_REWARD_MARGIN);
+        }
+    }
+
+    /// @notice Consensus rewards at full participation, in bps a year:
+    ///         BASE_REWARD_FACTOR / sqrt(stake in gwei) per epoch.
+    function fullRewardAprBps(uint256 stakeGwei, uint256 secondsPerSlot) internal pure returns (uint256) {
+        uint256 epochSeconds = secondsPerSlot * PoolConstants.SLOTS_PER_EPOCH;
+        return BASE_REWARD_FACTOR * PoolConstants.BPS * PoolConstants.YEAR_SECONDS / epochSeconds / Math.sqrt(stakeGwei);
     }
 
     function _require(bool condition, string memory what) private pure {
