@@ -7,6 +7,8 @@ import {ScenarioBase} from "./Base.t.sol";
 
 contract SlashingScenarioTest is ScenarioBase {
     uint256 internal constant MAX_RECOVERY_REPORTS = 60;
+    /// @dev 32 CMU / 4 096 (spec 12.4).
+    uint64 internal constant INITIAL_PENALTY_GWEI = 7_812_500;
 
     function setUp() public override {
         super.setUp();
@@ -53,5 +55,56 @@ contract SlashingScenarioTest is ScenarioBase {
         }
         assertGt(_price(), oldMark, "recovered within the loop");
         assertGt(splitter.commissionShares(address(pool), operator), 0, "commission above the old mark");
+    }
+
+    /// @dev Spec 5.8 rule 2: reported as exited at once, a slashed validator no longer keeps the
+    ///      healthy one from leaving, and its balance counts until it is swept.
+    function test_slashedValidatorReportedExited_healthyOneExits() public {
+        uint256 shares = pool.convertToShares(60 ether); // 37 buffered: one more validator needed
+        vm.prank(alice);
+        pool.requestWithdraw(shares);
+        uint256 assets = pool.totalAssets();
+        vm.warp(block.timestamp + 3 days);
+        IStakingPool.OracleReport memory r = _report(pool);
+        r.clBalanceGwei = 64e9 - INITIAL_PENALTY_GWEI;
+        r.exitedValidatorIds = _ids(0, 1);
+        _submit(pool, r);
+        uint256 afterSlashing = pool.totalAssets();
+        assertEq(afterSlashing, assets - uint256(INITIAL_PENALTY_GWEI) * 1 gwei, "only the penalty is gone");
+
+        vm.prank(bob);
+        pool.triggerForcedExits{value: EXIT_FEE}(1, EXIT_FEE);
+        assertEq(uint8(pool.getValidator(1).status), uint8(IStakingPool.ValidatorStatus.ExitRequested));
+
+        // Its balance is swept to the pool: the value moves, the id is not listed again.
+        vm.warp(block.timestamp + 1 days);
+        uint256 swept = uint256(32e9 - INITIAL_PENALTY_GWEI) * 1 gwei;
+        vm.deal(address(pool), address(pool).balance + swept);
+        r = _report(pool);
+        (r.clBalanceGwei, r.elReceivedWei) = (32e9, swept);
+        _submit(pool, r);
+        assertEq(pool.totalAssets(), afterSlashing);
+    }
+
+    /// @dev Spec 5.8 rule 4: with finalization held back until the main penalty lands, who asked
+    ///      to leave right after the slashing and who stays bear the same loss.
+    function test_mainPenaltyPending_ticketWaitsAndBearsIt() public {
+        vm.prank(bob);
+        uint256 shares = pool.deposit{value: 100 ether}();
+        assertEq(shares, pool.sharesOf(bob));
+        vm.prank(bob);
+        uint256 requestId = pool.requestWithdraw(shares);
+
+        uint64 cl = 64e9 - 2 * INITIAL_PENALTY_GWEI;
+        for (uint256 day; day < 9; ++day) {
+            _valueReport(pool, cl, 0);
+            assertEq(uint8(pool.getWithdrawalRequest(requestId).status), uint8(IStakingPool.WithdrawalStatus.Pending));
+        }
+        cl -= 8e9; // the main penalty, below the loss bound
+        _valueReport(pool, cl, requestId);
+        assertFalse(pool.poolSummary().isReportHeld);
+        uint256 paid = pool.getWithdrawalRequest(requestId).assets;
+        assertLt(paid, 97 ether);
+        assertApproxEqRel(paid, pool.convertToAssets(shares), 1e12, "the same loss per share");
     }
 }

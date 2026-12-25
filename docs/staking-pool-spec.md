@@ -231,9 +231,9 @@ Value moves between the terms without changing the total:
 | `elReceivedWei` | The pool's `unaccounted` balance **at the execution block of `refSlot`** |
 | `confirmedValidatorIds` | Pre-deposited keys whose beacon credentials equal `withdrawalCredentials()` |
 | `invalidValidatorIds` | Pre-deposited keys with foreign credentials or an invalid deposit |
-| `exitedValidatorIds` | Validators whose full balance has been swept to the pool |
+| `exitedValidatorIds` | Validators whose full balance has been swept to the pool, and slashed validators at once (5.8 rule 2) |
 | `droppedExitValidatorIds` | `ExitRequested` validators still active `EXIT_REQUEST_TIMEOUT` after the request: the beacon chain dropped it (7.1) |
-| `finalizeUpToRequestId` | Finalize tickets up to this id, liquidity permitting, at most 30 per report |
+| `finalizeUpToRequestId` | Finalize tickets up to this id, liquidity permitting, at most 30 per report; 0 = none. How the oracle chooses it: 5.8 rules 3 and 4 |
 
 **Validator id lists.** Each of the four id lists must be strictly increasing (sorted, no
 duplicates). `confirmedValidatorIds` and `invalidValidatorIds` share no id, and neither do
@@ -384,6 +384,9 @@ count for the new ones. When members are replaced because they reported a false 
 put `setMembers` and `setRole(ORACLE, committee)`, once for each pool of the committee, into **one**
 timelock batch. `setRole` restarts the clocks also when the address stays the same. A routine member
 change does not need this; it would only delay a real loss. The contracts do not enforce it.
+
+After replacing a dishonest oracle or its members, the guardian rejects any report still held from
+before the change. The reset does not clear it, and the guardian or the owner could still confirm it.
 
 What a dishonest or compromised oracle (quorum) can do, and what limits it:
 
@@ -591,6 +594,76 @@ Cons and complexity:
 Decision (D15): v1 uses the oracle with bounds. v1.1 adds credential and slashed/exit proofs.
 Optimistic balances are decided once v1 is running.
 
+### 5.8 Rules for the oracle software
+
+The pool cannot check these rules: they need beacon state it does not see. The oracle software is not in
+this repository. **It must follow them before a pool takes user deposits.** Every member applies the
+same public rules to the same state, so honest members always build the same report hash.
+
+1. **Snapshot.** Take `refSlot` from the finalized chain only, since an `Exited` status cannot be undone.
+   Submit within 900 slots (5.3). "State at `refSlot`" means the beacon state and the execution state of
+   the block at `refSlot`, or of the last block before it if the slot is empty.
+2. **A slashed validator is reported as exited at once.** List every pool validator with
+   `slashed == true` in the state at `refSlot` in `exitedValidatorIds`, if its pool status is `Staked` or
+   `ExitRequested`. Do not wait for its balance.
+   - The beacon chain ignores an exit request for a slashed validator. Listed as exited, it is no longer
+     picked by forced exits or counted as 32 CMU on its way (7.1), so healthy validators exit instead.
+   - Its balance stays in `clBalanceGwei` until it is swept (5.3 snapshot rule 1).
+   - List it once. A second listing, such as after the sweep, reverts the whole report (`VALIDATOR_STATUS`).
+   - Never list it in `droppedExitValidatorIds`.
+3. **Only tickets that exist at `refSlot`.** `finalizeUpToRequestId` is `nextRequestId() - 1` read at
+   `refSlot`, or 0 when rule 4 says wait. A ticket created after the snapshot may react to news the
+   snapshot does not show yet. An unresolved loss needs no rule: the pool itself then finalizes nothing,
+   and finalizes again in the report that resolves it (5.5).
+4. **No finalization before a large slashing penalty.** The main penalty of a slashing lands 4 096 epochs
+   after it (9.1 days at 6 s slots, 18.2 days at 12 s), but its size can be estimated at once. While the
+   estimate for the pool is above 0.1 % of `totalAssets()`, `finalizeUpToRequestId` is 0:
+
+   ```text
+   state, epoch  = beacon state at refSlot, and the epoch of that state
+   T             = get_total_active_balance(state)                        gwei
+   perIncrement  = min(3 * sum(state.slashings), T) // (T // 10^9)        gwei per 1 CMU
+   projected     = sum over the pool's validators with
+                     slashed and epoch + 4096 <= withdrawable_epoch
+                   of perIncrement * (effective_balance // 10^9)          gwei
+   wait          = projected * 10^9 * 1000 > totalAssets() at refSlot     wei
+   ```
+
+   - All divisions are integer divisions. This is `process_slashings` of the consensus specs (Electra),
+     applied to the slashings known so far. 3, 4 096 (half of `EPOCHS_PER_SLASHINGS_VECTOR`) and 10^9 are
+     `PROPORTIONAL_SLASHING_MULTIPLIER_BELLATRIX`, a preset value and `EFFECTIVE_BALANCE_INCREMENT`:
+     check them against the chain's config, and check the formula at every fork.
+   - "The pool's validators" are those with its withdrawal credentials (5.3 snapshot rule 1), whatever
+     their pool status. After rule 2 a slashed one is already `Exited` in the pool.
+   - Every report calculates it again. More slashings on the network raise it, and the wait ends with the
+     first value report whose state is past the penalty: `epoch + 4096 > withdrawable_epoch`.
+   - **A continuation needs both slots clear.** It pays the price of its opening report. So
+     `finalizeUpToRequestId` is 0 unless rule 4 allows finalization at the `refSlot` of the opening report
+     and at its own. Otherwise a penalty that lands between the two would be missed.
+   - Balances, validator lists and all other fields are reported as usual.
+
+   Examples, one validator of 32 CMU slashed and no other slashing:
+
+   | Active stake | Projected penalty | Finalization waits for pools below |
+   |---|---|---|
+   | 2 048 CMU | 1.5 CMU | 1 500 CMU |
+   | 1 000 000 CMU | 0.003072 CMU | 3.072 CMU |
+
+What rule 4 costs, and what it leaves open:
+
+- Tickets wait up to about 9.1 days (18.2 days at 12 s slots) after a slashing, longer if more validators
+  are slashed meanwhile. They bear the penalty like every other share. Claims of finalized tickets stay
+  open. Each slashing extends the wait at most once, and a validator can be slashed only once, but an
+  operator that gets its validators slashed one after another can prolong it. The owner then replaces the
+  operator and exits the remaining validators.
+- **Deposits stay open at a price without the penalty.** The guardian should pause deposits while rule 4
+  applies. Its pause lasts 14 days at most, so at 12 s slots the owner must schedule a pause as well.
+- Up to 0.1 % of the pool can still be avoided by leaving early. So can the attestation penalties a
+  slashed validator pays every epoch until it is withdrawable: they show up report by report, like
+  offline penalties, and are not in the estimate.
+- A dishonest quorum can ignore the rules. Anyone can recalculate them from public state, so monitors
+  must compare each report with them (12.5).
+
 ## 6. Withdrawals
 
 ### 6.1 Flow
@@ -643,6 +716,8 @@ Rules:
   queues a payee's whole share at once, so it cannot be used to fill the queue.
 - Tickets finalize **in id order** (FIFO) and only in `submitReport`. This avoids pricing a
   ticket against a stale report.
+- After a slashing that costs the pool more than 0.1 %, the oracle finalizes nothing until the main
+  penalty has landed (5.8 rule 4).
 - Finalization needs `bufferedAssets >= assets`. CMU in `reservedAssets` belongs to its ticket
   and is out of `totalAssets`.
 - `requestWithdraw` and `claim` are **never paused**.
@@ -671,8 +746,9 @@ comparison. CointMU production slot time is not decided.
 | `MIN_VALIDATOR_WITHDRAWABILITY_DELAY` | 256 | 13.65 h | 27.3 h |
 | Withdrawal sweep reaches the validator (≤ 16 withdrawals per block) | < 1 for small sets | minutes | minutes to days on a big chain |
 | Next report finalizes the ticket | ≤ 1 frame | | |
+| Only after a slashing above 0.1 % of the pool: wait for the main penalty (5.8 rule 4) | ≤ 4 096, more after further slashings | ≤ 9.1 days | ≤ 18.2 days |
 
-With exits, the worst case on the devnet is about 1 day, and about 3 days at 12 s slots, longer
+With exits and without a slashing, the worst case on the devnet is about 1 day, and about 3 days at 12 s slots, longer
 when the exit queue is congested. A validator also cannot exit until it has been active for
 `SHARD_COMMITTEE_PERIOD` (256 epochs). 0x02 partial withdrawals (section 8) go through the same
 churn and the same 256-epoch delay. They are not faster, but they do not shrink the validator
@@ -704,7 +780,7 @@ When an exit is triggered:
 | Forced liquidity | **Anyone** (`triggerForcedExits`) | The oldest pending ticket is older than `forcedExitDelay` (D13: 3 days; devnet 1 h) **and** `bufferedAssets + exitingValidators × 32 CMU < pendingWithdrawalAssets`. The pool picks the `Staked` validators with the lowest ids that were staked at least `MIN_EXIT_AGE` ago; the count is `forcedExitCount()` = `ceil(shortfall / 32 CMU)`, capped by `maxValidators` |
 | Operator removal or misbehaviour | Owner (`requestValidatorExits`) | Governance decision, timelocked |
 | Wind-down | Operator or owner | Pool `Closed` in the registry |
-| Slashing | Beacon chain | Automatic; the oracle reports it exited |
+| Slashing | Beacon chain | Automatic; the oracle reports it exited at once, before its balance arrives (5.8 rule 2) |
 
 The operator can also exit with a signed voluntary exit at any time. That only returns CMU to
 the pool, so it needs no protection.
@@ -971,7 +1047,7 @@ stateDiagram-v2
     Staked --> ExitRequested: requestValidatorExits / triggerForcedExits
     ExitRequested --> ExitRequested: request again (ignored by the beacon chain)
     Staked --> Exited: report (slashed: protocol exit)
-    ExitRequested --> Exited: report (balance swept)
+    ExitRequested --> Exited: report (balance swept, or slashed)
     Exited --> [*]
     Invalid --> Registered: addValidators reuses the id (removed keys only)
     Invalid --> [*]
@@ -1088,7 +1164,8 @@ Mitigations for the chosen option:
 ### 12.4 Slashing and losses
 
 - Losses lower `clBalance`, so they lower the share price for **all** shares at once, including
-  pending tickets (the `min` rule). No one can step out ahead of a reported loss.
+  pending tickets (the `min` rule). No one can step out ahead of a reported loss, and tickets wait for
+  a slashing penalty that is known but not charged yet (5.8 rule 4).
 - No commission until the price is back above the high-water mark.
 - Initial slashing penalty: `effective_balance / 4096` (`MIN_SLASHING_PENALTY_QUOTIENT_ELECTRA`,
   verified on the devnet), plus the correlation penalty and lost rewards. Capping validators at
@@ -1107,7 +1184,9 @@ keep working.
 | Anyone | First-depositor or donation inflation (4.1) | Steal part of the next deposit | No instant recognition, rise bound, dead shares, virtual shares, `minDeposit` | None known |
 | Anyone | Forced CMU transfer (`SELFDESTRUCT`, coinbase, validator with pool credentials) | Move the price | Recognised only through a bounded report (4.1) | A gift to holders |
 | User | Deposit just before a positive report, withdraw after | One frame of rewards without staking | Leaving within 7 days pays at most the deposit (6.1); tickets stop earning at request; rise bound | A deposit that stays 7 days still shares in value recognised late |
-| User | Request a withdrawal ahead of a known loss | Leave at the old price | `min(request, finalization)` value | None |
+| User | Request a withdrawal ahead of a known loss | Leave at the old price | `min(request, finalization)` value; the oracle finalizes nothing before a slashing penalty above 0.1 % of the pool (5.8 rule 4) | Up to 0.1 % of the pool, and the slashed validators' attestation penalties |
+| User | Deposit between a slashing and its main penalty | The depositor bears part of an older loss | The guardian pauses deposits (5.8) | Depositors overpay if nobody pauses |
+| Operator | Get validators slashed one after another | Withdrawals wait for each main penalty | The owner replaces the operator and exits the validators | About 9.1 days per slashing (18.2 at 12 s slots) |
 | Anyone | Spam forced exits or flood EIP-7002 | Exit too many validators; drain the pool through fees | Count sized to the shortfall; caller pays from `msg.value`; no reimbursement (7.1) | Can raise the global 7002 fee while paying for it |
 | Anyone | Reenter through a `claim` payout or a fee refund | Double payout | Checks-effects-interactions plus a transient lock (12.2) | None known |
 | Operator | Front-run their own key with foreign credentials | Steal the pre-deposit | 1 CMU pre-deposit, confirmation before staking, vetted key limit (10.1) | 1 CMU per key (D8). Trust in the oracle's confirmation until proofs (D15) |
@@ -1119,6 +1198,7 @@ keep working.
 | Oracle quorum | Send rapid reports to apply a loss above the bound in pieces, or to clear a hold | Step change in price without a hold | At most one value report per frame; within a frame only continuations, which move no value and revert while a report is held (5.3) | None known |
 | Anyone | Withdrawal-request spam: split a deposit into thousands of small requests ahead of honest ones | Honest tickets behind the spam wait longer for finalization; the oracle pays for more continuations | A report finalizes at most 30 requests (5.3), so its gas stays bounded and every report lands; a partial request is worth at least 0.1 CMU (6.1), so 1 000 requests need 100 CMU; the spammer pays a new ticket's storage per request, and its shares stay escrowed until it claims; FIFO keeps the order fair | Delay only: about one continuation (3 committee votes) per 30 spam requests; no CMU is mispriced |
 | Oracle quorum | Only ever send partial batches: leave some confirmed, invalid, exited or dropped ids out, frame after frame | Confirmed keys wait to be staked (the buffer earns nothing); exited validators still count as `ExitRequested` or `Staked`, so the forced-exit shortfall (7.1) counts their 32 CMU as still coming and forced exits trigger late or pick an exited key (the caller's fee is wasted); dropped exits are not retried | Balances are pool-wide (5.3 snapshot rules), so value stays exact whatever the lists hold; monitors compare each report's lists with the beacon chain; the guardian pauses reports and the owner replaces the oracle | Liveness only, like withholding reports; no CMU is mispriced |
+| Oracle quorum | Finalize before a main slashing penalty, against 5.8 rule 4 | Leavers skip the penalty; the others pay it | Anyone can recalculate the rule from public state; the guardian pauses reports and the owner replaces the oracle | Up to the buffer, until noticed |
 | Oracle quorum (or a real hold) | A held report blocks continuations | Status updates (confirmations, exits, dropped exits) wait; staking of confirmed keys and the forced-exit count lag | The guardian confirms or rejects at once; otherwise a value report one frame later replaces or confirms the hold (5.3, 5.5) | **Accepted cost:** updates wait up to one frame, or `LOSS_CONFIRM_SLOTS` for a held loss the guardian leaves alone. No value is lost |
 | Oracle quorum | Large fake rise | Same as a misreport within the bounds | Recognised only up to the bound per frame (5.5); the next honest report drops the rest | As above |
 | Oracle quorum | Large fake loss | Step change in price | Held (5.5); the guardian rejects it | A fake loss applies if a second fake report lands `LOSS_CONFIRM_SLOTS` later and the guardian has not acted, or if the quorum repeats it for 10 days, or reports losses of any size for 42 counted days, and governance neither replaces it nor pauses reports (5.5). A member change alone restarts nothing (5.4) |
@@ -1288,6 +1368,8 @@ withdraw to test account 0, not to a pool.
 3. Release CI for the ABI package (section 14).
 4. **Rehearsal:** deploy to the devnet with a single-EOA oracle and the 1 h devnet timelocks; run
    the full deposit → stake → report → exit → claim cycle, and a commission split.
-5. Revisit the D13 bound and timing values with what the rehearsal shows.
-6. At deployment: verify the source on the explorer once the explorer supports it (D12). The
+5. Oracle software that follows 5.8, tested against a slashing on the devnet, before any pool takes user
+   deposits.
+6. Revisit the D13 bound and timing values with what the rehearsal shows.
+7. At deployment: verify the source on the explorer once the explorer supports it (D12). The
    MIT `LICENSE` and SPDX headers are already in place.

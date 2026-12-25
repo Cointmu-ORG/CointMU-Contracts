@@ -156,13 +156,15 @@ interface IStakingPool {
         uint256[] confirmedValidatorIds;
         /// Predeposited validators with foreign credentials or an invalid deposit.
         uint256[] invalidValidatorIds;
-        /// Validators that are fully withdrawn (balance swept to the pool).
+        /// Validators that are fully withdrawn (balance swept to the pool), and slashed ones as soon
+        /// as the slashing is seen: their balance still counts in clBalanceGwei (spec 5.8).
         uint256[] exitedValidatorIds;
         /// ExitRequested validators still active `EXIT_REQUEST_TIMEOUT` after the request: the
         /// beacon chain dropped it. They return to Staked so they can be picked again.
         uint256[] droppedExitValidatorIds;
         /// Finalize pending requests up to and including this id (0 = finalize none), at most 30
-        /// per report (MAX_FINALIZATIONS_PER_REPORT); the rest wait for a later report.
+        /// per report (MAX_FINALIZATIONS_PER_REPORT); the rest wait for a later report. The oracle
+        /// sends 0 while a large slashing penalty is still to come (spec 5.8).
         uint256 finalizeUpToRequestId;
     }
 
