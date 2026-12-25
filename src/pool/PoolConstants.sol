@@ -40,6 +40,15 @@ library PoolConstants {
         (MIN_VALIDATOR_WITHDRAWABILITY_DELAY_EPOCHS + EXIT_EPOCH_LOOKAHEAD_EPOCHS + PARTIAL_COOLDOWN_MARGIN_EPOCHS)
             * SLOTS_PER_EPOCH;
 
+    /// Shares requested for withdrawal within this time of the account's last deposit are worth at
+    /// most their cost basis (spec 6.1). So a deposit made for rewards already on their way earns
+    /// nothing unless it stays.
+    uint64 internal constant EARLY_EXIT_WINDOW = 7 days;
+
+    /// Least value of a withdrawal request, unless it takes all free shares (spec 6.1). A tenth of
+    /// the default minimum deposit, so filling the queue ties up real CMU.
+    uint256 internal constant MIN_WITHDRAWAL = 0.1 ether;
+
     /// @notice Commission cap of every pool (D2).
     uint16 internal constant MAX_COMMISSION_BPS = 2000;
 
@@ -72,6 +81,10 @@ library PoolConstants {
     /// genesis 30M). 1 500 keys keep the worst case under half that cap.
     uint256 internal constant MAX_VETTED_KEY_LIMIT = 1500;
 
+    /// Highest MAX_REWARD_APR_BPS: 2 000 % a year. Full rewards with 64 validators, 6 s slots and
+    /// the mainnet preset are about 732 % a year, and they shrink as the stake grows.
+    uint256 internal constant MAX_REWARD_APR_BPS_CAP = 200_000;
+
     /// Most validator ids one report may list, all four lists together (spec 5.3). One id costs
     /// about 21 000 gas in a report (status read and write, pubkey read for the event), so
     /// 1 500 ids (~31.8M) cannot fit the 2^24 transaction gas cap; 300 keep the committee's
@@ -88,12 +101,37 @@ library PoolConstants {
     /// (spec 5.3).
     uint64 internal constant FRAME_SLOTS = 225 * SLOTS_PER_EPOCH;
 
+    /// Oldest refSlot `submitReport` accepts, in slots before the current one (spec 5.5): 90 min
+    /// at 6 s slots. Far below one frame, so spacing in refSlots is spacing in real time, give
+    /// or take this much.
+    uint64 internal constant MAX_REPORT_AGE_SLOTS = 900;
+
+    /// A guardian pause ends by itself after this long (spec 12.1): twice the 7-day timelock, so
+    /// governance can replace a bad oracle meanwhile. Owner pauses do not end.
+    uint64 internal constant GUARDIAN_PAUSE_DURATION = 14 days;
+    /// Time after a guardian pause ended before the guardian may pause the same thing again.
+    uint64 internal constant GUARDIAN_PAUSE_COOLDOWN = 14 days;
+
+    /// A loss reported for this long applies even if the guardian rejects it each time (spec 5.5).
+    /// Longer than the 7-day timelock, so governance can replace a lying oracle first, and shorter
+    /// than GUARDIAN_PAUSE_COOLDOWN, so pauses cannot postpone it for ever.
+    uint256 internal constant LOSS_SERIES_DURATION = 10 days;
+    /// Longest silence between two loss reports of one series.
+    uint256 internal constant LOSS_SERIES_MAX_GAP = 3 days;
+    /// Once one oracle has reported losses for this long, the next one applies whatever its size and
+    /// whatever was rejected in between, so finalization cannot stay blocked. Longer than the 34
+    /// days a guardian can delay a steady series by rejecting and pausing (spec 5.5).
+    uint256 internal constant MAX_LOSS_UNRESOLVED = 42 days;
+    /// Most that one gap between loss reports adds to that time: silence gives no way to skip the
+    /// hold. Not the MAX_REPORT_GAP parameter, which could be set too low for the time to run.
+    uint256 internal constant MAX_COUNTED_LOSS_GAP = 7 days;
+
     // Reasons of ReportHeld.
-    bytes32 internal constant REASON_MAX_RISE = keccak256("MAX_RISE");
     bytes32 internal constant REASON_MAX_LOSS = keccak256("MAX_LOSS");
 
     // Checks of ReportOutOfBounds.
     bytes32 internal constant CHECK_REF_SLOT_IN_FUTURE = keccak256("REF_SLOT_IN_FUTURE");
+    bytes32 internal constant CHECK_REF_SLOT_TOO_OLD = keccak256("REF_SLOT_TOO_OLD");
     bytes32 internal constant CHECK_PROCESSED_DEPOSITS = keccak256("PROCESSED_DEPOSITS");
     bytes32 internal constant CHECK_EL_RECEIVED = keccak256("EL_RECEIVED");
     bytes32 internal constant CHECK_VALIDATOR_STATUS = keccak256("VALIDATOR_STATUS");

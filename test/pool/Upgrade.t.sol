@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.39;
 
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {BeaconProxy} from "@openzeppelin/contracts/proxy/beacon/BeaconProxy.sol";
 import {UpgradeableBeacon} from "@openzeppelin/contracts/proxy/beacon/UpgradeableBeacon.sol";
 import {Initializable} from "@openzeppelin/contracts/proxy/utils/Initializable.sol";
@@ -39,7 +40,9 @@ contract UpgradeTest is SystemContracts {
     uint64 internal firstReportTime;
     uint64 internal stakeTime;
     uint64 internal partialSlot;
+    uint64 internal firstHeldRefSlot;
     uint64 internal heldRefSlot;
+    uint256 internal heldLossGwei;
     bytes32 internal heldHash;
     uint64 internal commissionEta;
 
@@ -90,19 +93,24 @@ contract UpgradeTest is SystemContracts {
     }
 
     /// @dev Puts a value in every field of the layout: a deposit; a validator through predeposit,
-    ///      confirmation and stake; a finalized and a pending withdrawal request; a partial
+    ///      confirmation and stake; a removed key; a finalized and a pending withdrawal request; a partial
     ///      withdrawal; a held report; paused deposits; a pending commission increase.
     function _history() internal {
         vm.prank(alice);
         pool.deposit{value: 100 ether}();
 
-        bytes[] memory pubkeys = new bytes[](1);
-        bytes[] memory signatures = new bytes[](1);
+        bytes[] memory pubkeys = new bytes[](2);
+        bytes[] memory signatures = new bytes[](2);
         pubkeys[0] = abi.encodePacked(keccak256("key"), bytes16(0));
+        pubkeys[1] = abi.encodePacked(keccak256("removed key"), bytes16(0));
         signatures[0] = abi.encodePacked(keccak256("a"), keccak256("b"), keccak256("c"));
+        signatures[1] = signatures[0];
         uint256[] memory ids = new uint256[](1);
         vm.startPrank(operator);
         pool.addValidators(pubkeys, signatures);
+        ids[0] = 1;
+        pool.removeValidators(ids);
+        ids[0] = 0;
         pool.predeposit(ids);
         vm.stopPrank();
 
@@ -113,7 +121,7 @@ contract UpgradeTest is SystemContracts {
         vm.warp(block.timestamp + 1 hours);
         IStakingPool.OracleReport memory r;
         r.refSlot = _currentSlot();
-        r.clBalanceGwei = 1e9;
+        r.clBalanceGwei = 1.5e9; // 0.5 CMU above the deposit: most of it stays unrecognised
         r.clProcessedDepositsGwei = 1e9;
         r.confirmedValidatorIds = ids;
         r.finalizeUpToRequestId = 1;
@@ -136,18 +144,31 @@ contract UpgradeTest is SystemContracts {
         pool.requestPartialWithdrawal{value: 1}(0, 1, 1);
         partialSlot = _currentSlot();
 
-        // A rise far above the bound with no EL income: held (spec 5.5). One frame (7 200 slots)
+        // A loss far above the bound: held (spec 5.5). One frame (7 200 slots)
         // after the first report, so it is a value report, not a continuation (spec 5.3).
         vm.warp(block.timestamp + 12 hours);
         IStakingPool.OracleReport memory big;
         big.refSlot = _currentSlot();
-        big.clBalanceGwei = 34e9;
+        big.clBalanceGwei = 20e9;
         big.clProcessedDepositsGwei = 32e9;
+        // The report shows 20 CMU on the CL where the pool counted 1.5 plus 31 in flight, and the
+        // unrecognised part covers some of the difference.
+        heldLossGwei = Math.ceilDiv(12.5 ether - pool.poolSummary().unrecognisedAssets, 1e9);
+        vm.prank(oracle);
+        pool.submitReport(big);
+        // Reported again one frame later: replaces the hold, and 12 hours count towards the 42 days.
+        firstHeldRefSlot = big.refSlot;
+        vm.warp(block.timestamp + 12 hours);
+        big.refSlot = _currentSlot();
         vm.prank(oracle);
         pool.submitReport(big);
         (heldRefSlot, heldHash) = (big.refSlot, keccak256(abi.encode(big)));
 
         vm.prank(guardian);
+        pool.pauseDeposits();
+        vm.prank(guardian);
+        pool.pauseReports();
+        vm.prank(pool.owner());
         pool.pauseDeposits();
         vm.prank(operator);
         pool.proposeCommission(1500);
@@ -319,7 +340,13 @@ contract UpgradeTest is SystemContracts {
         assertEq(_word(8), pool.deadShares(), "deadShares");
         assertEq(_at(_mapSlot(aliceKey, 9)), pool.sharesOf(alice), "shares[alice]");
         assertEq(_at(_mapSlot(aliceKey, 10)), second.shares, "escrowedShares[alice]");
-        assertEq(_at(_mapSlot(aliceKey, 11)), pool.positionOf(alice).costBasis, "costBasis[alice]");
+        IStakingPool.Position memory p = pool.positionOf(alice);
+        assertGt(p.fullValueFrom, 0);
+        assertEq(
+            _at(_mapSlot(aliceKey, 11)),
+            p.costBasis | (uint256(p.fullValueFrom - 7 days) << 192),
+            "costBasis[alice].assets | lastDepositAt"
+        );
         // Accounting.
         assertEq(_word(12), s.bufferedAssets + s.reservedAssets, "accountedBalance");
         assertEq(_word(13), s.reservedAssets, "reservedAssets");
@@ -328,7 +355,12 @@ contract UpgradeTest is SystemContracts {
             uint256(s.clBalanceGwei) | (uint256(32e9) << 64) | (uint256(1e9) << 128) | (uint256(firstRefSlot) << 192),
             "clBalanceGwei | totalDepositedGwei | clProcessedDepositsGwei | lastRefSlot"
         );
-        assertEq(_word(15), firstReportTime, "lastReportTimestamp");
+        assertGt(s.unrecognisedAssets, 0);
+        assertEq(
+            _word(15),
+            uint256(firstReportTime) | (s.unrecognisedAssets << 64),
+            "lastReportTimestamp | unrecognisedAssets"
+        );
         assertEq(_word(16), pool.highWaterMark(), "highWaterMark");
         // Commission.
         assertEq(
@@ -338,15 +370,27 @@ contract UpgradeTest is SystemContracts {
         );
         // Parameters and pauses.
         assertEq(_word(18), s.minDeposit, "minDeposit");
-        assertEq(_word(19), 1, "depositsPaused | reportsPaused");
+        (uint64 depositsPauseEnd, uint64 reportsPauseEnd) = pool.guardianPauseEnds();
+        assertGt(depositsPauseEnd, 0);
+        assertGt(reportsPauseEnd, 0);
+        assertEq(
+            _word(19),
+            1 | (uint256(depositsPauseEnd) << 16) | (uint256(reportsPauseEnd) << 80),
+            "depositsPaused | reportsPaused | guardianDepositsPauseEnd | guardianReportsPauseEnd"
+        );
         // Held report.
         assertEq(_word(20), uint256(heldHash), "heldReportHash");
         assertEq(
             _word(21),
-            uint256(heldRefSlot) | (uint256(heldRefSlot) << 64) | (uint256(heldRefSlot) << 128),
-            "heldRefSlot | firstHeldRefSlot | lastValueRefSlot"
+            uint256(heldRefSlot) | (uint256(firstHeldRefSlot) << 64) | (uint256(heldRefSlot) << 128)
+                | (heldLossGwei << 192),
+            "heldRefSlot | firstHeldRefSlot | lastValueRefSlot | firstHeldLossGwei"
         );
-        assertEq(_word(22), uint256(keccak256("MAX_RISE")), "heldReason");
+        assertEq(
+            _word(22),
+            uint256(firstHeldRefSlot) | (heldLossGwei << 64) | (uint256(12 hours) << 128),
+            "lossSeriesRefSlot | lossSeriesLossGwei | lossReportedSeconds"
+        );
         // Withdrawal queue.
         bytes32 firstRequest = _mapSlot(bytes32(uint256(1)), 23);
         assertEq(
@@ -384,20 +428,22 @@ contract UpgradeTest is SystemContracts {
             "stakedValidators | pendingValidators | exitingValidators"
         );
         assertEq(s.stakedValidators, 1, "one staked validator in the history");
+        assertEq(_word(35), 1, "freeValidatorIds.length");
+        assertEq(_at(keccak256(abi.encode(uint256(STORAGE_SLOT) + 35))), 1, "freeValidatorIds[0]");
         // Parameters, last on purpose.
         assertEq(
-            _word(35),
+            _word(36),
             uint256(d.commissionTimelock) | (uint256(d.forcedExitDelay) << 64) | (uint256(d.bufferTargetBps) << 128)
                 | (uint256(d.vettedKeyLimit) << 144) | (uint256(d.maxRewardAprBps) << 176)
-                | (uint256(d.maxLossBps) << 192),
+                | (uint256(d.maxLossBps) << 208),
             "params word 0"
         );
         assertEq(
-            _word(36),
+            _word(37),
             uint256(d.maxReportGap) | (uint256(d.lossConfirmSlots) << 64) | (uint256(d.minExitAge) << 128)
                 | (uint256(d.exitRequestTimeout) << 192),
             "params word 1"
         );
-        assertEq(_word(37), 0, "nothing after params");
+        assertEq(_word(38), 0, "nothing after params");
     }
 }

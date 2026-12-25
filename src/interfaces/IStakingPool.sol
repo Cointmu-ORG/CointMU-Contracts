@@ -89,6 +89,10 @@ interface IStakingPool {
         uint256 pendingWithdrawalShares;
         /// CMU this account can claim right now, in wei (finalized, unclaimed requests).
         uint256 claimableAssets;
+        /// Time (Unix seconds) from which a withdrawal request gets the full value: 7 days after
+        /// the last deposit; 0 if the account never deposited. Before it a request for all shares
+        /// is worth min(assets, costBasis).
+        uint64 fullValueFrom;
     }
 
     /// @notice Pool state, in one call, for the "pool detail" screen.
@@ -120,6 +124,11 @@ interface IStakingPool {
         bool reportsPaused;
         /// True while a report that broke a sanity bound waits (deposits and finalization stop).
         bool isReportHeld;
+        /// Value above the rise bound at the last report, in wei. Not part of totalAssets.
+        uint256 unrecognisedAssets;
+        /// True from the first held loss until a value report applies, also after a rejection.
+        /// Deposits revert and no request finalizes meanwhile.
+        bool isLossUnresolved;
     }
 
     /// @notice Oracle report for one frame. Consensus-layer values are taken at `refSlot`.
@@ -147,13 +156,15 @@ interface IStakingPool {
         uint256[] confirmedValidatorIds;
         /// Predeposited validators with foreign credentials or an invalid deposit.
         uint256[] invalidValidatorIds;
-        /// Validators that are fully withdrawn (balance swept to the pool).
+        /// Validators that are fully withdrawn (balance swept to the pool), and slashed ones as soon
+        /// as the slashing is seen: their balance still counts in clBalanceGwei (spec 5.8).
         uint256[] exitedValidatorIds;
         /// ExitRequested validators still active `EXIT_REQUEST_TIMEOUT` after the request: the
         /// beacon chain dropped it. They return to Staked so they can be picked again.
         uint256[] droppedExitValidatorIds;
         /// Finalize pending requests up to and including this id (0 = finalize none), at most 30
-        /// per report (MAX_FINALIZATIONS_PER_REPORT); the rest wait for a later report.
+        /// per report (MAX_FINALIZATIONS_PER_REPORT); the rest wait for a later report. The oracle
+        /// sends 0 while a large slashing penalty is still to come (spec 5.8).
         uint256 finalizeUpToRequestId;
     }
 
@@ -182,25 +193,25 @@ interface IStakingPool {
     ///        (slashing, penalties). Excludes user deposits and withdrawals.
     /// @param commissionShares Shares minted to the commission recipient (0 on losses or below
     ///        the high-water mark).
-    /// @param deferredElWei Part of `elReceivedWei` left unaccounted so that `rewards` stays
-    ///        within the rise bound; a later report recognises it.
+    /// @param unrecognisedAssets Value above the rise bound, in wei, left out of `totalAssets`;
+    ///        later reports recognise it within the bound, or a loss uses it up first.
     event ReportApplied(
         uint64 indexed refSlot,
         uint64 clBalanceGwei,
         int256 rewards,
         uint256 commissionShares,
-        uint256 deferredElWei,
+        uint256 unrecognisedAssets,
         uint256 totalAssets,
         uint256 totalShares
     );
 
-    /// @notice A report broke the rise or loss bound and was held instead of applied.
+    /// @notice A report broke the loss bound and was held instead of applied.
     /// @param reportHash keccak256(abi.encode(report)); `confirmHeldReport` must match it.
-    /// @param reason keccak256("MAX_RISE") or keccak256("MAX_LOSS").
+    /// @param reason keccak256("MAX_LOSS"), the only reason.
     event ReportHeld(uint64 indexed refSlot, bytes32 reportHash, bytes32 reason, uint256 value, uint256 limit);
 
     /// @notice A held report was applied: confirmed by the guardian or owner, or a loss
-    ///         confirmed by a later report.
+    ///         confirmed by a later report or reported for 10 days.
     event HeldReportConfirmed(uint64 indexed refSlot, address indexed by);
 
     /// @notice A held report was discarded by the guardian or owner.
@@ -283,16 +294,23 @@ interface IStakingPool {
     error DepositTooSmall(uint256 amount, uint256 minimum);
     /// @notice Deposits and staking are paused.
     error DepositsPaused();
+    /// @notice A partial withdrawal is worth less than the minimum (0.1 CMU).
+    error WithdrawalTooSmall(uint256 amount, uint256 minimum);
     /// @notice A held report blocks deposits and finalization until it is resolved.
     error ReportIsHeld(uint64 refSlot);
     /// @notice No report is held.
     error NoHeldReport();
+    /// @notice Deposits stay closed after a rejected loss until a value report applies.
+    ///         `firstRefSlot` is the first report of that loss.
+    error LossUnresolved(uint64 firstRefSlot);
     /// @notice The report passed to `confirmHeldReport` is not the held one.
     error HeldReportMismatch(bytes32 heldHash, bytes32 givenHash);
     /// @notice The deposit would mint zero shares.
     error ZeroShares();
     /// @notice Oracle reports are paused.
     error ReportsPaused();
+    /// @notice The guardian's last pause of this kind still runs, or ended less than 14 days ago.
+    error GuardianPauseCooldown(uint64 availableAt);
     /// @notice The account holds fewer free shares than requested.
     error InsufficientShares(uint256 available, uint256 requested);
     /// @notice No withdrawal request has this id.
@@ -324,11 +342,12 @@ interface IStakingPool {
     /// @notice The report's refSlot is not newer than the last applied report.
     error StaleReport(uint64 refSlot, uint64 lastRefSlot);
     /// @notice A report failed a structural check and was rejected. `check` names it, for
-    ///         example keccak256("REF_SLOT_IN_FUTURE"), keccak256("PROCESSED_DEPOSITS") or
+    ///         example keccak256("REF_SLOT_IN_FUTURE"), keccak256("REF_SLOT_TOO_OLD"),
+    ///         keccak256("PROCESSED_DEPOSITS") or
     ///         keccak256("EL_RECEIVED"), or keccak256("SPLIT_CONTINUATION") for a report within
     ///         one frame of the last value report that is not a continuation (spec 5.3; `value`
-    ///         is its refSlot, `limit` the first slot a value report may use). Rise and loss
-    ///         bounds hold a report instead.
+    ///         is its refSlot, `limit` the first slot a value report may use). A loss
+    ///         above the bound holds the report instead.
     error ReportOutOfBounds(bytes32 check, uint256 value, uint256 limit);
     /// @notice The current EIP-7002 fee is above the caller's `maxFeePerRequest`.
     error ExitFeeAboveLimit(uint256 fee, uint256 maxFee);
@@ -365,8 +384,11 @@ interface IStakingPool {
 
     /// @notice Moves `shares` from the caller into escrow and opens a withdrawal request. The
     ///         request stops earning rewards now and keeps bearing losses until finalization:
-    ///         its final value is min(value now, value at finalization).
-    /// @dev Never paused. `maxAssets` rounds down; reverts with ZeroAmount if it is zero.
+    ///         its final value is min(value now, value at finalization). Within 7 days of the
+    ///         caller's last deposit it is also at most the cost basis of `shares`.
+    /// @dev Never paused. `maxAssets` rounds down; reverts with ZeroAmount if it is zero, and with
+    ///      WithdrawalTooSmall below 0.1 CMU unless `shares` is the caller's whole free balance.
+    ///      Shares minted as commission are exempt.
     /// @return requestId Id of the new request.
     function requestWithdraw(uint256 shares) external returns (uint256 requestId);
 
@@ -382,10 +404,12 @@ interface IStakingPool {
     /// @notice Adds validator keys. Each signature must be the BLS deposit signature over
     ///         (pubkey, withdrawalCredentials(), 1 CMU), the pre-deposit message.
     /// @dev The pool builds the withdrawal credentials and the deposit data root itself; the
-    ///      operator cannot supply either. Reverts above the vetted key limit.
+    ///      operator cannot supply either. Reverts above the vetted key limit. A removed key's id is
+    ///      given to a new key, so follow ValidatorAdded instead of assuming one key per id.
     function addValidators(bytes[] calldata pubkeys, bytes[] calldata signatures) external;
 
-    /// @notice Marks Registered keys Invalid so they are never deposited.
+    /// @notice Marks Registered keys Invalid so they are never deposited. Their slots no longer
+    ///         count towards the vetted key limit; the keys themselves cannot be added again.
     function removeValidators(uint256[] calldata validatorIds) external;
 
     /// @notice Sends the 1 CMU pre-deposit for Registered keys. At most 1 CMU per key is at risk
@@ -400,7 +424,7 @@ interface IStakingPool {
     /// @notice Requests full exits through EIP-7002. Operator or owner. msg.value pays the
     ///         request fees (never pool funds); the rest is refunded. ExitRequested validators may
     ///         be requested again (the beacon chain drops requests it cannot apply without
-    ///         reverting here).
+    ///         reverting here); EXIT_REQUEST_TIMEOUT still counts from the first request.
     /// @param maxFeePerRequest Highest fee per request the caller accepts.
     function requestValidatorExits(uint256[] calldata validatorIds, uint256 maxFeePerRequest) external payable;
 
@@ -438,10 +462,13 @@ interface IStakingPool {
     /// @notice Applies a report: updates accounting, mints commission, records validator status
     ///         changes and finalizes withdrawal requests up to `finalizeUpToRequestId` while
     ///         liquidity allows, at most 30 per report.
-    ///         A report whose net change breaks the rise bound first defers part of
-    ///         `elReceivedWei`; if it still breaks the rise bound, or breaks the loss bound, it is
-    ///         held instead (ReportHeld). A held loss is applied when a later report, at least
-    ///         `LOSS_CONFIRM_SLOTS` after the first held refSlot, also breaks the loss bound.
+    ///         A report whose net change breaks the rise bound applies up to the bound; the rest
+    ///         stays out of `totalAssets` until later reports (`unrecognisedAssets`). A report
+    ///         that breaks the loss bound is held instead (ReportHeld). A held loss is applied when a later report, at least
+    ///         `LOSS_CONFIRM_SLOTS` after the first held refSlot, also breaks the loss bound by
+    ///         about as much: at most `MAX_LOSS_BPS` of the pool more than the loss that opened
+    ///         the window. A larger loss is held with a window of its own.
+    ///         The refSlot may be at most 900 slots old (ReportOutOfBounds "REF_SLOT_TOO_OLD").
     ///         Within one frame (7 200 slots) of the last value report, applied or held, only a
     ///         continuation is accepted: the stored CL figures and `elReceivedWei` 0, so only
     ///         validator statuses move; it reverts ReportIsHeld while a report is held (spec 5.3).
@@ -451,27 +478,35 @@ interface IStakingPool {
     ///      (spec 9.1). `confirmHeldReport` does the same.
     function submitReport(OracleReport calldata report) external;
 
-    /// @notice Applies the held report, skipping the rise and loss bounds. Guardian or owner.
+    /// @notice Applies the held report, skipping the value bounds and the age limit.
+    ///         Guardian or owner. Reverts ReportsPaused while reports are paused.
     /// @param report Must hash to the held report hash.
     function confirmHeldReport(OracleReport calldata report) external;
 
-    /// @notice Discards the held report. Guardian or owner.
+    /// @notice Discards the held report. Guardian or owner; open while reports are paused.
+    ///         Deposits stay closed and no request finalizes until a value report applies. A loss
+    ///         of about the same size that the oracle keeps reporting for 10 days, with at most 3
+    ///         days between reports, applies without a further hold; so does any loss reported 42
+    ///         days after the first one.
     function rejectHeldReport() external;
 
     // ---------------------------------------------------------------------------------------
     // Guardian and owner
     // ---------------------------------------------------------------------------------------
 
-    /// @notice Pauses deposit, addValidators, predeposit and stake. Guardian or owner.
+    /// @notice Pauses deposit, addValidators, predeposit and stake. Guardian or owner. The
+    ///         guardian's pause ends after 14 days; the guardian may pause again 14 days after
+    ///         that (GuardianPauseCooldown before). The owner's pause has no end.
     function pauseDeposits() external;
 
-    /// @notice Unpauses deposits and staking. Owner only.
+    /// @notice Ends the owner's and the guardian's pause of deposits and staking. Owner only.
     function unpauseDeposits() external;
 
-    /// @notice Pauses submitReport, for a suspected oracle compromise. Guardian or owner.
+    /// @notice Pauses submitReport and confirmHeldReport, for a suspected oracle compromise.
+    ///         Guardian or owner, with the same limits on the guardian as `pauseDeposits`.
     function pauseReports() external;
 
-    /// @notice Unpauses submitReport. Owner only.
+    /// @notice Ends the owner's and the guardian's pause of reports. Owner only.
     function unpauseReports() external;
 
     /// @notice Cancels a pending commission increase. Owner only.
@@ -483,8 +518,12 @@ interface IStakingPool {
     function setCommissionRecipient(address recipient) external;
 
     /// @notice Replaces the operator, oracle or guardian. Owner only.
-    /// @param role keccak256 of "OPERATOR", "ORACLE" or "GUARDIAN".
-    /// @dev A new operator earns commission from the next report on. Commission minted before
+    /// @param role keccak256 of "OPERATOR", "ORACLE" or "GUARDIAN". A new guardian ends the old
+    ///        one's pauses and starts without a cooldown. Setting the oracle, also to the same
+    ///        address, restarts every clock that lets a reported loss apply (spec 5.5); an
+    ///        unresolved loss stays unresolved.
+    /// @dev A new operator also cancels the old one's pending commission increase, and earns
+    ///      commission from the next report on. Commission minted before
     ///      stays attributed to the old operator in the splitter (spec 9.1); nothing to settle.
     function setRole(bytes32 role, address account) external;
 
@@ -624,6 +663,10 @@ interface IStakingPool {
     function oracle() external view returns (address);
 
     function guardian() external view returns (address);
+
+    /// @notice When the guardian's last pause of each kind ends or ended (Unix seconds); 0 = none
+    ///         since the guardian was set. No event marks the end of a pause.
+    function guardianPauseEnds() external view returns (uint64 depositsPauseEnd, uint64 reportsPauseEnd);
 
     function depositsPaused() external view returns (bool);
 

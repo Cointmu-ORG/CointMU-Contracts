@@ -20,11 +20,12 @@ abstract contract PoolReports is PoolWithdrawals {
     function submitReport(OracleReport calldata report) external nonReentrant {
         Layout storage l = _layout();
         if (msg.sender != l.oracle) revert Unauthorized(msg.sender);
-        if (l.reportsPaused) revert ReportsPaused();
+        if (_areReportsPaused()) revert ReportsPaused();
         if (l.heldReportHash != bytes32(0) && report.refSlot <= l.heldRefSlot) {
             revert StaleReport(report.refSlot, l.heldRefSlot);
         }
         _checkReport(report);
+        ReportChecks.checkAge(report.refSlot, _currentSlot());
 
         (bool applies, ReportChecks.Assessment memory a) =
             ReportChecks.applyBounds(_layout(), report, _assess(report), SECONDS_PER_SLOT);
@@ -34,6 +35,7 @@ abstract contract PoolReports is PoolWithdrawals {
     /// @inheritdoc IStakingPool
     function confirmHeldReport(OracleReport calldata report) external nonReentrant {
         _onlyGuardianOrOwner();
+        if (_areReportsPaused()) revert ReportsPaused();
         bytes32 held = _layout().heldReportHash;
         if (held == bytes32(0)) revert NoHeldReport();
         bytes32 given = keccak256(abi.encode(report));
@@ -41,6 +43,7 @@ abstract contract PoolReports is PoolWithdrawals {
         _checkReport(report);
 
         emit HeldReportConfirmed(report.refSlot, msg.sender);
+        _layout().lossSeriesRefSlot = 0;
         _applyReport(report, _assess(report));
     }
 
@@ -61,7 +64,8 @@ abstract contract PoolReports is PoolWithdrawals {
         returns (bytes32 reportHash, uint64 refSlot, uint64 firstHeldRefSlot, bytes32 reason)
     {
         Layout storage l = _layout();
-        return (l.heldReportHash, l.heldRefSlot, l.firstHeldRefSlot, l.heldReason);
+        bytes32 heldReason = l.heldReportHash == bytes32(0) ? bytes32(0) : PoolConstants.REASON_MAX_LOSS;
+        return (l.heldReportHash, l.heldRefSlot, l.firstHeldRefSlot, heldReason);
     }
 
     /// @inheritdoc IStakingPool
@@ -88,12 +92,12 @@ abstract contract PoolReports is PoolWithdrawals {
         _checkValidatorUpdates(r);
     }
 
+    /// @dev `post` counts all value the report shows, also what earlier reports left unrecognised.
     function _assess(OracleReport calldata r) internal view returns (ReportChecks.Assessment memory a) {
         Layout storage l = _layout();
         uint256 inFlight = uint256(l.totalDepositedGwei - r.clProcessedDepositsGwei) * PoolConstants.WEI_PER_GWEI;
         a.pre = _totalAssets();
-        a.el = r.elReceivedWei;
-        a.post = _bufferedAssets() + a.el + uint256(r.clBalanceGwei) * PoolConstants.WEI_PER_GWEI + inFlight;
+        a.post = _bufferedAssets() + r.elReceivedWei + uint256(r.clBalanceGwei) * PoolConstants.WEI_PER_GWEI + inFlight;
         a.rewards = a.post.toInt256() - a.pre.toInt256();
     }
 
@@ -102,12 +106,13 @@ abstract contract PoolReports is PoolWithdrawals {
         l.heldReportHash = bytes32(0);
         l.heldRefSlot = 0;
         l.firstHeldRefSlot = 0;
-        l.heldReason = bytes32(0);
+        l.firstHeldLossGwei = 0;
     }
 
     function _applyReport(OracleReport calldata r, ReportChecks.Assessment memory a) internal {
         Layout storage l = _layout();
-        l.accountedBalance += a.el;
+        l.accountedBalance += r.elReceivedWei;
+        l.unrecognisedAssets = a.unrecognised.toUint192();
         l.clBalanceGwei = r.clBalanceGwei;
         l.clProcessedDepositsGwei = r.clProcessedDepositsGwei;
         l.lastRefSlot = r.refSlot;
@@ -117,8 +122,12 @@ abstract contract PoolReports is PoolWithdrawals {
         uint256 commissionShares = _chargeCommission(a);
         _applyValidatorUpdates(r);
         _finalizeUpTo(r.finalizeUpToRequestId);
+        // After finalization too: the rewards a ticket forfeits lift the price of the other shares.
+        uint256 price = _sharePriceCeil();
+        // slither-disable-next-line timestamp (triaged in docs/static-analysis.md)
+        if (price > l.highWaterMark) l.highWaterMark = price;
         emit ReportApplied(
-            r.refSlot, r.clBalanceGwei, a.rewards, commissionShares, a.deferred, _totalAssets(), l.totalShares
+            r.refSlot, r.clBalanceGwei, a.rewards, commissionShares, a.unrecognised, _totalAssets(), l.totalShares
         );
         // Last, after every state change: attribute the commission in the splitter (spec 9.1).
         // A reverting splitter reverts the report.
@@ -127,8 +136,8 @@ abstract contract PoolReports is PoolWithdrawals {
         }
     }
 
-    /// @dev Mints commission shares for rewards above the high-water mark, then raises the mark
-    ///      to the new price if it is higher. The splitter hook runs at the end of _applyReport.
+    /// @dev Mints commission shares for rewards above the high-water mark. _applyReport raises the
+    ///      mark and calls the splitter hook afterwards.
     function _chargeCommission(ReportChecks.Assessment memory a) internal returns (uint256 shares) {
         Layout storage l = _layout();
         if (a.rewards > 0) {
@@ -139,7 +148,5 @@ abstract contract PoolReports is PoolWithdrawals {
             if (commission > 0) shares = ReportMath.commissionShares(commission, a.post, sharesPlusVirtual);
         }
         if (shares > 0) _mint(l.commissionRecipient, shares);
-        uint256 price = _sharePriceCeil();
-        if (price > l.highWaterMark) l.highWaterMark = price;
     }
 }

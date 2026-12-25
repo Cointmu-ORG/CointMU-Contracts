@@ -3,10 +3,11 @@ pragma solidity 0.8.39;
 
 import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
 import {IStakingPool} from "../interfaces/IStakingPool.sol";
 import {IStakingPoolRegistry} from "../interfaces/IStakingPoolRegistry.sol";
 import {PoolConstants} from "./PoolConstants.sol";
-import {PoolDefaults, StakingPoolStorage} from "./StakingPoolStorage.sol";
+import {CostBasis, PoolDefaults, StakingPoolStorage} from "./StakingPoolStorage.sol";
 
 /// @title PoolShares
 /// @notice Share math, totalAssets and deposits (spec 4, 5.2). Every conversion rounds down, in
@@ -14,18 +15,24 @@ import {PoolDefaults, StakingPoolStorage} from "./StakingPoolStorage.sol";
 ///         reverts, while beacon withdrawals and fee-recipient payouts still arrive (they run no
 ///         code) and are recognised only through an oracle report.
 abstract contract PoolShares is StakingPoolStorage, ReentrancyGuardTransient {
+    using SafeCast for uint256;
+
     /// @inheritdoc IStakingPool
     function deposit() external payable nonReentrant returns (uint256 shares) {
         Layout storage l = _layout();
-        if (l.depositsPaused) revert DepositsPaused();
+        if (_areDepositsPaused()) revert DepositsPaused();
         if (l.heldReportHash != bytes32(0)) revert ReportIsHeld(l.heldRefSlot);
+        // A rejected loss may still be real: no deposits at the old price until a value report applies.
+        if (l.lossSeriesRefSlot != 0) revert LossUnresolved(l.lossSeriesRefSlot);
         if (msg.value < l.minDeposit) revert DepositTooSmall(msg.value, l.minDeposit);
         shares = _toShares(msg.value);
         if (shares == 0) revert ZeroShares();
 
         _mint(msg.sender, shares);
         l.accountedBalance += msg.value;
-        l.costBasis[msg.sender] += msg.value;
+        CostBasis storage basis = l.costBasis[msg.sender];
+        basis.assets += msg.value.toUint192();
+        basis.lastDepositAt = uint64(block.timestamp);
         emit Deposited(msg.sender, msg.value, shares);
     }
 
@@ -106,6 +113,19 @@ abstract contract PoolShares is StakingPoolStorage, ReentrancyGuardTransient {
         return uint64((block.timestamp - GENESIS_TIME) / SECONDS_PER_SLOT);
     }
 
+    /// @dev Paused by the owner, or by the guardian for GUARDIAN_PAUSE_DURATION at most.
+    function _areDepositsPaused() internal view returns (bool) {
+        Layout storage l = _layout();
+        // slither-disable-next-line timestamp (triaged in docs/static-analysis.md)
+        return l.depositsPaused || block.timestamp < l.guardianDepositsPauseEnd;
+    }
+
+    function _areReportsPaused() internal view returns (bool) {
+        Layout storage l = _layout();
+        // slither-disable-next-line timestamp (triaged in docs/static-analysis.md)
+        return l.reportsPaused || block.timestamp < l.guardianReportsPauseEnd;
+    }
+
     function _mint(address to, uint256 shares) internal {
         Layout storage l = _layout();
         l.shares[to] += shares;
@@ -125,7 +145,9 @@ abstract contract PoolShares is StakingPoolStorage, ReentrancyGuardTransient {
     }
 
     function _totalAssets() internal view returns (uint256) {
-        return _bufferedAssets() + uint256(_layout().clBalanceGwei) * PoolConstants.WEI_PER_GWEI + _inFlightAssets();
+        Layout storage l = _layout();
+        return _bufferedAssets() + uint256(l.clBalanceGwei) * PoolConstants.WEI_PER_GWEI + _inFlightAssets()
+            - l.unrecognisedAssets;
     }
 
     /// @dev assets × (S + V) / (A + 1), rounded down.

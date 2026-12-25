@@ -28,9 +28,11 @@ abstract contract PoolViews is PoolGovernance {
         s.exitingValidators = l.exitingValidators;
         s.lastReportRefSlot = l.lastRefSlot;
         s.lastReportTimestamp = l.lastReportTimestamp;
-        s.depositsPaused = l.depositsPaused;
-        s.reportsPaused = l.reportsPaused;
+        s.depositsPaused = _areDepositsPaused();
+        s.reportsPaused = _areReportsPaused();
         s.isReportHeld = l.heldReportHash != bytes32(0);
+        s.unrecognisedAssets = l.unrecognisedAssets;
+        s.isLossUnresolved = l.lossSeriesRefSlot != 0;
     }
 
     /// @inheritdoc IStakingPool
@@ -40,7 +42,9 @@ abstract contract PoolViews is PoolGovernance {
         Layout storage l = _layout();
         p.shares = l.shares[account];
         p.assets = _toAssets(p.shares);
-        p.costBasis = l.costBasis[account];
+        uint64 lastDepositAt = l.costBasis[account].lastDepositAt;
+        p.costBasis = l.costBasis[account].assets;
+        if (lastDepositAt != 0) p.fullValueFrom = lastDepositAt + PoolConstants.EARLY_EXIT_WINDOW;
         p.pendingWithdrawalShares = l.escrowedShares[account];
         uint256[] storage ids = l.requestIdsOf[account];
         for (uint256 i; i < ids.length; ++i) {
@@ -101,13 +105,19 @@ abstract contract PoolViews is PoolGovernance {
     }
 
     /// @inheritdoc IStakingPool
+    function guardianPauseEnds() external view returns (uint64 depositsPauseEnd, uint64 reportsPauseEnd) {
+        Layout storage l = _layout();
+        return (l.guardianDepositsPauseEnd, l.guardianReportsPauseEnd);
+    }
+
+    /// @inheritdoc IStakingPool
     function depositsPaused() external view returns (bool) {
-        return _layout().depositsPaused;
+        return _areDepositsPaused();
     }
 
     /// @inheritdoc IStakingPool
     function reportsPaused() external view returns (bool) {
-        return _layout().reportsPaused;
+        return _areReportsPaused();
     }
 
     /// @inheritdoc IStakingPool

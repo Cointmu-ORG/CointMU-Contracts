@@ -64,6 +64,7 @@ contract SplitterTest is RegistryFixture {
     function _finalizedRequest(address payee) internal returns (uint256 requestId, uint256 shares) {
         _stakedPool();
         _mintingReport();
+        vm.prank(payee);
         (requestId, shares) = splitter.requestRedeem(address(pool), payee);
         pool.exposed_finalizeUpTo(requestId);
     }
@@ -204,7 +205,7 @@ contract SplitterTest is RegistryFixture {
 
         vm.expectEmit(address(splitter));
         emit ICommissionSplitter.CommissionRedeemRequested(address(pool), operator, expectedId, attributed);
-        vm.prank(bob);
+        vm.prank(operator);
         (uint256 requestId, uint256 shares) = splitter.requestRedeem(address(pool), operator);
 
         assertEq(requestId, expectedId);
@@ -217,8 +218,34 @@ contract SplitterTest is RegistryFixture {
     }
 
     function test_requestRedeem_revertsWithNothingAttributed() public {
+        vm.prank(operator);
         vm.expectRevert(IStakingPool.ZeroAmount.selector);
         splitter.requestRedeem(address(pool), operator);
+    }
+
+    /// @dev The pool's minimum withdrawal does not apply to commission: small payees can redeem.
+    function test_requestRedeem_hasNoMinimum() public {
+        _stakedPool();
+        _mintingReport();
+        vm.prank(operator);
+        (uint256 requestId, uint256 shares) = splitter.requestRedeem(address(pool), operator);
+        assertGt(pool.sharesOf(address(splitter)), 0, "a partial request: the treasury's shares stay");
+        assertGt(shares, 0);
+        assertLt(pool.getWithdrawalRequest(requestId).maxAssets, 0.1 ether);
+    }
+
+    /// @dev Queued shares stop earning, so nobody else may queue them.
+    function test_requestRedeem_onlyThePayee() public {
+        _stakedPool();
+        _mintingReport();
+        uint256 attributed = splitter.commissionShares(address(pool), treasury);
+        address[2] memory callers = [bob, operator];
+        for (uint256 i; i < callers.length; ++i) {
+            vm.prank(callers[i]);
+            vm.expectRevert(abi.encodeWithSelector(ICommissionSplitter.Unauthorized.selector, callers[i]));
+            splitter.requestRedeem(address(pool), treasury);
+        }
+        assertEq(splitter.commissionShares(address(pool), treasury), attributed);
     }
 
     function test_requestRedeem_revertsForNonPool() public {
@@ -246,7 +273,7 @@ contract SplitterTest is RegistryFixture {
     function test_claimRedeem_revertsForForeignOrClaimedRequest() public {
         (uint256 requestId,) = _finalizedRequest(operator);
         vm.prank(alice);
-        uint256 aliceRequest = pool.requestWithdraw(1 ether);
+        uint256 aliceRequest = pool.requestWithdraw(1000 ether); // about 1 CMU
         vm.expectRevert(abi.encodeWithSelector(IStakingPool.NotRequestOwner.selector, aliceRequest, address(splitter)));
         splitter.claimRedeem(address(pool), aliceRequest);
 
@@ -287,7 +314,9 @@ contract SplitterTest is RegistryFixture {
         splitter.setTreasury(rejecting);
         _stakedPool();
         _mintingReport();
+        vm.prank(operator);
         (uint256 opRequest,) = splitter.requestRedeem(address(pool), operator);
+        vm.prank(rejecting);
         (uint256 trRequest,) = splitter.requestRedeem(address(pool), rejecting);
         pool.exposed_finalizeUpTo(trRequest);
         (, uint256 opAssets) = splitter.claimRedeem(address(pool), opRequest);

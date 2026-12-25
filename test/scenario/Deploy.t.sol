@@ -93,6 +93,7 @@ contract DeployTest is ScenarioBase {
         vm.chainId(MAINNET);
         DeployConfig memory cfg = _deployer();
         cfg.timelockDelay = 7 days;
+        _setStakeAndBound(cfg, 2048e9, 110_000);
         Deployment memory mainnet = this.deployExternal(cfg);
         assertEq(mainnet.timelock.getMinDelay(), 7 days);
     }
@@ -123,5 +124,46 @@ contract DeployTest is ScenarioBase {
         cfg.guardian = address(0);
         vm.expectRevert(abi.encodeWithSelector(DeployStaking.ZeroAddress.selector, "guardian"));
         this.deployExternal(cfg);
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Rise bound against the expected stake (spec 5.5)
+    // ---------------------------------------------------------------------------------------
+
+    function _setStakeAndBound(DeployConfig memory cfg, uint256 stakeGwei, uint32 boundBps) internal pure {
+        (cfg.expectedStakeGwei, cfg.defaults.maxRewardAprBps) = (stakeGwei, boundBps);
+    }
+
+    function test_mainnet_needsTheExpectedStake() public {
+        vm.chainId(MAINNET);
+        DeployConfig memory cfg = _deployer();
+        vm.expectRevert(DeployStaking.ExpectedStakeMissing.selector);
+        this.deployExternal(cfg);
+    }
+
+    function test_mainnet_defaultBoundRefusedOnASmallNetwork() public {
+        vm.chainId(MAINNET);
+        DeployConfig memory cfg = _deployer();
+        _setStakeAndBound(cfg, 2048e9, 1500);
+        uint256 full = DeployStaking.fullRewardAprBps(2048e9, SECONDS_PER_SLOT);
+        assertApproxEqAbs(full, 73_455, 1, "about 735 % a year");
+        vm.expectRevert(abi.encodeWithSelector(DeployStaking.RewardBoundMismatch.selector, 1500, full, 2 * full));
+        this.deployExternal(cfg);
+    }
+
+    function test_rewardBound_rangeIsOneToTwoTimesFullRewards() public {
+        uint32 full = uint32(DeployStaking.fullRewardAprBps(2048e9, SECONDS_PER_SLOT));
+        DeployConfig memory cfg = _deployer();
+        uint32[2] memory allowed = [full, 2 * full];
+        uint32[2] memory refused = [full - 1, 2 * full + 1];
+        for (uint256 i; i < 2; ++i) {
+            _setStakeAndBound(cfg, 2048e9, allowed[i]);
+            this.deployExternal(cfg);
+            _setStakeAndBound(cfg, 2048e9, refused[i]);
+            vm.expectRevert(
+                abi.encodeWithSelector(DeployStaking.RewardBoundMismatch.selector, refused[i], full, 2 * full)
+            );
+            this.deployExternal(cfg);
+        }
     }
 }

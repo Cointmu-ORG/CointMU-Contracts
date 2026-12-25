@@ -76,6 +76,7 @@ contract SplitterHandler is Test {
         address payee = payees[seed % payees.length];
         uint256 shares = SPLITTER.commissionShares(address(POOL), payee);
         if (shares == 0 || POOL.convertToAssets(shares) == 0) return;
+        vm.prank(payee);
         (uint256 requestId,) = SPLITTER.requestRedeem(address(POOL), payee);
         requests.push(requestId);
     }

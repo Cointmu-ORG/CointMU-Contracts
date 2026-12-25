@@ -26,8 +26,11 @@ library ExitLogic {
             if (status != IStakingPool.ValidatorStatus.Staked && status != IStakingPool.ValidatorStatus.ExitRequested) {
                 revert IStakingPool.InvalidValidatorStatus(id, status);
             }
-            // Re-stamps updatedAt on a repeat request: EXIT_REQUEST_TIMEOUT counts from the last one.
-            l.setStatus(id, IStakingPool.ValidatorStatus.ExitRequested);
+            // A repeat request keeps updatedAt: EXIT_REQUEST_TIMEOUT counts from the first one, so a
+            // new request cannot make a report that lists the exit as dropped revert.
+            if (status == IStakingPool.ValidatorStatus.Staked) {
+                l.setStatus(id, IStakingPool.ValidatorStatus.ExitRequested);
+            }
             // slither-disable-next-line reentrancy-events (triaged in docs/static-analysis.md)
             emit IStakingPool.ValidatorExitRequested(id, l.validators[id].pubkey, isForced, fee);
             _request(l, id, 0, fee);

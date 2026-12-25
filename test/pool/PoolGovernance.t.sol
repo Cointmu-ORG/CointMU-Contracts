@@ -130,7 +130,7 @@ contract PoolGovernanceTest is PoolFixture {
         _setParameter("MIN_DEPOSIT", 2 ether);
         _setParameter("BUFFER_TARGET_BPS", 700);
         _setParameter("VETTED_KEY_LIMIT", 64);
-        _setParameter("MAX_REWARD_APR_BPS", 2500);
+        _setParameter("MAX_REWARD_APR_BPS", 200_000);
         _setParameter("MAX_LOSS_BPS", 1000);
         _setParameter("MAX_REPORT_GAP", 14 days);
         _setParameter("LOSS_CONFIRM_SLOTS", 7200);
@@ -154,7 +154,7 @@ contract PoolGovernanceTest is PoolFixture {
 
     function test_setParameter_rejectsBadValues() public {
         _expectInvalid("BUFFER_TARGET_BPS", 10_001);
-        _expectInvalid("MAX_REWARD_APR_BPS", 10_001);
+        _expectInvalid("MAX_REWARD_APR_BPS", 200_001);
         _expectInvalid("MAX_LOSS_BPS", 10_001);
         _expectInvalid("MAX_REPORT_GAP", 0);
         _expectInvalid("FORCED_EXIT_DELAY", 0);
@@ -263,6 +263,32 @@ contract PoolGovernanceTest is PoolFixture {
         pool.cancelCommission();
         (uint16 pendingBps,) = pool.pendingCommission();
         assertEq(pendingBps, 0);
+    }
+
+    /// @dev The new operator must propose again and wait the whole delay.
+    function test_commission_operatorChangeCancelsPendingIncrease() public {
+        vm.prank(operator);
+        pool.proposeCommission(1500);
+        vm.expectEmit(false, false, false, true, address(pool));
+        emit IStakingPool.CommissionChangeCancelled(1500);
+        vm.prank(owner);
+        pool.setRole(keccak256("OPERATOR"), alice);
+
+        vm.warp(block.timestamp + 7 days);
+        vm.expectRevert(IStakingPool.NoPendingCommission.selector);
+        pool.applyCommission();
+        assertEq(pool.commissionBps(), 1000);
+    }
+
+    function test_commission_otherRoleChangesKeepPendingIncrease() public {
+        vm.prank(operator);
+        pool.proposeCommission(1500);
+        vm.startPrank(owner);
+        pool.setRole(keccak256("ORACLE"), alice);
+        pool.setRole(keccak256("GUARDIAN"), alice);
+        vm.stopPrank();
+        (uint16 pendingBps,) = pool.pendingCommission();
+        assertEq(pendingBps, 1500);
     }
 
     function test_commission_decreaseClearsPendingIncrease() public {

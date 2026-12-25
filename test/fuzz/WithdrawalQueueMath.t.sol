@@ -9,8 +9,8 @@ import {PoolFixture} from "../utils/PoolFixture.sol";
 contract WithdrawalQueueMathTest is PoolFixture {
     uint256 internal constant MAX_AMOUNT = 100_000 ether;
     uint256 internal constant MAX_GAIN_BPS = 15_000;
-    /// @dev One share can be worth 0 wei (virtual shares), which requestWithdraw refuses.
-    uint256 internal constant MIN_REQUEST_SHARES = 1e3;
+    /// @dev Least value of a partial request (spec 6.1).
+    uint256 internal constant MIN_WITHDRAWAL = 0.1 ether;
 
     address internal provider = makeAddr("liquidityProvider");
 
@@ -44,10 +44,12 @@ contract WithdrawalQueueMathTest is PoolFixture {
     ) public {
         uint256 aliceShares = _deposit(alice, bound(aliceIn, MIN_DEPOSIT, MAX_AMOUNT));
         uint256 bobShares = _deposit(bob, bound(bobIn, MIN_DEPOSIT, MAX_AMOUNT));
+        vm.warp(block.timestamp + 7 days); // past the early-exit window, so maxAssets is the share value
         // a price above 1 before the requests, so the share math rounds
         _stakeAndRevalue(5000, bound(gainBps, 10_000, MAX_GAIN_BPS));
-        uint256 first = _request(alice, bound(alicePart, MIN_REQUEST_SHARES, aliceShares));
-        uint256 second = _request(bob, bound(bobPart, MIN_REQUEST_SHARES, bobShares));
+        uint256 minShares = pool.convertToShares(MIN_WITHDRAWAL) + VIRTUAL;
+        uint256 first = _request(alice, bound(alicePart, minShares, aliceShares));
+        uint256 second = _request(bob, bound(bobPart, minShares, bobShares));
         // a loss after the requests, so the tickets take the value now, not maxAssets
         uint64 cl = uint64(uint256(pool.poolSummary().clBalanceGwei) * bound(lossBps, 0, 10_000) / 10_000);
         pool.exposed_setClBalanceGwei(cl);

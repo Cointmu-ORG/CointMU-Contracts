@@ -193,7 +193,7 @@ contract OracleCommitteeTest is CommitteeFixture {
 
     function test_heldReportIsAVoteThatSucceeds() public {
         IStakingPool.OracleReport memory r = _report();
-        r.clBalanceGwei += 5e9; // a CL rise far above the bound
+        r.clBalanceGwei /= 2; // a loss far above the bound
         _votes(0, 3, r);
         (bytes32 heldHash,,,) = pool.heldReport();
         assertEq(heldHash, _hash(r), "the pool holds it; the committee's vote stands");
@@ -282,5 +282,20 @@ contract OracleCommitteeTest is CommitteeFixture {
         _votes(0, 3, good);
         assertEq(pool.exposed_lastRefSlot(), good.refSlot);
         assertEq(uint8(pool.getValidator(1).status), uint8(IStakingPool.ValidatorStatus.Confirmed));
+    }
+
+    /// @dev Votes have no expiry of their own; the pool's report age limit gives them one.
+    function test_quorumVoteOnAnOldReportReverts() public {
+        IStakingPool.OracleReport memory r = _report();
+        _votes(0, 2, r);
+        vm.warp(block.timestamp + 901 * uint256(SECONDS_PER_SLOT));
+        vm.prank(members[2]);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                IStakingPool.ReportOutOfBounds.selector, keccak256("REF_SLOT_TOO_OLD"), r.refSlot, _currentSlot() - 900
+            )
+        );
+        committee.submitReport(address(pool), r);
+        assertFalse(committee.hasVoted(address(pool), r.refSlot, members[2]), "vote not spent");
     }
 }

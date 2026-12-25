@@ -5,11 +5,13 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IStakingPool} from "../interfaces/IStakingPool.sol";
 import {PoolConstants} from "./PoolConstants.sol";
 import {PoolShares} from "./PoolShares.sol";
+import {CostBasis} from "./StakingPoolStorage.sol";
 import {WithdrawalQueue} from "./WithdrawalQueue.sol";
 
 /// @title PoolWithdrawals
 /// @notice Withdrawal queue (spec 6): request, FIFO finalization in reports, claim. A ticket's
-///         value is min(value at request, value at finalization). Requests and claims are never
+///         value is min(value at request, value at finalization), and at most the cost basis soon
+///         after a deposit. Requests and claims are never
 ///         paused.
 abstract contract PoolWithdrawals is PoolShares {
     /// @inheritdoc IStakingPool
@@ -19,10 +21,22 @@ abstract contract PoolWithdrawals is PoolShares {
         uint256 free = l.shares[msg.sender];
         if (free < shares) revert InsufficientShares(free, shares);
         uint256 maxAssets = _toAssets(shares);
+        // Cost basis leaves with the same fraction as the shares, rounded down.
+        CostBasis storage basis = l.costBasis[msg.sender];
+        uint256 paidIn = Math.mulDiv(basis.assets, shares, free);
+        // Leaving soon after a deposit pays no rewards (spec 6.1); they stay with the others.
+        // slither-disable-next-line timestamp (triaged in docs/static-analysis.md)
+        if (block.timestamp < basis.lastDepositAt + PoolConstants.EARLY_EXIT_WINDOW) {
+            maxAssets = Math.min(maxAssets, paidIn);
+        }
         if (maxAssets == 0) revert ZeroAmount();
+        // Commission shares have no cost basis: small payees must be able to redeem them.
+        if (maxAssets < PoolConstants.MIN_WITHDRAWAL && shares != free && basis.assets != 0) {
+            revert WithdrawalTooSmall(maxAssets, PoolConstants.MIN_WITHDRAWAL);
+        }
 
-        // Cost basis leaves with the same fraction as the shares (display only, rounded down).
-        l.costBasis[msg.sender] -= Math.mulDiv(l.costBasis[msg.sender], shares, free);
+        // paidIn <= basis.assets, since shares <= free.
+        basis.assets -= uint192(paidIn);
         l.shares[msg.sender] = free - shares;
         l.escrowedShares[msg.sender] += shares;
 

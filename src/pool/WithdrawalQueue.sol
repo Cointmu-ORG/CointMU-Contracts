@@ -15,9 +15,11 @@ library WithdrawalQueue {
     /// @notice Finalizes pending requests in id order, up to `upToId` and at most
     ///         MAX_FINALIZATIONS_PER_REPORT of them, while the buffer covers each one. A ticket
     ///         gets min(value at request, value now). Burning shares worth at least the
-    ///         reserved assets never lowers the share price.
+    ///         reserved assets never lowers the share price. Does nothing while a loss is
+    ///         unresolved (spec 5.5): only a continuation can get here then, at the old price.
     /// @param totalAssets The pool's totalAssets before the first finalization.
     function finalizeUpTo(StakingPoolStorage.Layout storage l, uint256 upToId, uint256 totalAssets) external {
+        if (l.lossSeriesRefSlot != 0) return;
         uint256 first = l.lastFinalizedRequestId + 1;
         uint256 last = Math.min(upToId, l.nextRequestId - 1);
         last = Math.min(last, first + PoolConstants.MAX_FINALIZATIONS_PER_REPORT - 1);

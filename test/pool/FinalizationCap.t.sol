@@ -62,11 +62,11 @@ contract FinalizationCapTest is PoolFixture {
         assertEq(pool.lastFinalizedRequestId(), 7);
     }
 
-    /// @dev Spec 12.5: 1 000 tiny requests ahead of alice cost each report at most the cap, so
+    /// @dev Spec 12.5: 1 000 minimum-size requests ahead of alice cost each report at most the cap, so
     ///      every report lands; alice is finalized after ceil(1 001 / 30) reports.
     function test_spam_tinyRequestsCannotStopReports() public {
-        vm.deal(spammer, 2 ether);
-        uint256 spamShares = _deposit(spammer, 2 ether);
+        vm.deal(spammer, 101 ether);
+        uint256 spamShares = _deposit(spammer, 101 ether);
         _requests(spammer, SPAM_REQUESTS, spamShares / SPAM_REQUESTS);
         uint256 aliceShares = _deposit(alice, 1 ether);
         vm.prank(alice);

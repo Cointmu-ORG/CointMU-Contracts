@@ -39,7 +39,7 @@ contract PoolHarness is StakingPool {
     }
 
     function exposed_costBasis(address account) external view returns (uint256) {
-        return _layout().costBasis[account];
+        return _layout().costBasis[account].assets;
     }
 
     function exposed_bufferedAssets() external view returns (uint256) {

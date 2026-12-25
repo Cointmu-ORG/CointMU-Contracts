@@ -6,17 +6,17 @@ import {IStakingPool} from "../../src/interfaces/IStakingPool.sol";
 import {ScenarioBase} from "./Base.t.sol";
 
 contract HeldReportScenarioTest is ScenarioBase {
-    bytes32 internal constant MAX_RISE = keccak256("MAX_RISE");
+    bytes32 internal constant MAX_LOSS = keccak256("MAX_LOSS");
 
     IStakingPool.OracleReport internal held;
 
-    /// @dev A third party tops up a pool validator by 5 CMU: the CL rise is held (spec 5.5).
+    /// @dev The pool's validators lose 10 of 64 CMU: the loss is held (spec 5.5).
     function setUp() public override {
         super.setUp();
         _stakedPool(pool, operator);
-        held = _valueReport(pool, 69e9, 0);
+        held = _valueReport(pool, 54e9, 0);
         (bytes32 heldHash,,, bytes32 reason) = pool.heldReport();
-        assertEq(reason, MAX_RISE);
+        assertEq(reason, MAX_LOSS);
         assertEq(heldHash, keccak256(abi.encode(held)));
         assertEq(IOracleCommittee(d.committee).votes(address(pool), heldHash), QUORUM, "same hash as the votes");
     }
@@ -24,7 +24,7 @@ contract HeldReportScenarioTest is ScenarioBase {
     function test_guardianConfirms() public {
         vm.prank(guardian);
         pool.confirmHeldReport(held);
-        assertEq(pool.poolSummary().clBalanceGwei, 69e9);
+        assertEq(pool.poolSummary().clBalanceGwei, 54e9);
         assertFalse(pool.poolSummary().isReportHeld);
     }
 
@@ -47,8 +47,47 @@ contract HeldReportScenarioTest is ScenarioBase {
         vm.expectRevert(abi.encodeWithSelector(IStakingPool.ReportIsHeld.selector, held.refSlot));
         IOracleCommittee(d.committee).submitReport(address(pool), early);
 
-        _valueReport(pool, 64e9, 0); // a day later: the top-up was a glitch after all
+        _valueReport(pool, 64e9, 0); // a day later: the loss was a glitch after all
         assertFalse(pool.poolSummary().isReportHeld);
         assertEq(pool.poolSummary().clBalanceGwei, 64e9);
+    }
+
+    /// @dev A committee keeps its address when its members change, so the pool sees no change.
+    function test_newMembersAloneKeepTheLossWindow() public {
+        address[] memory next = _nextMembers();
+        _governance(d.committee, 0, abi.encodeCall(IOracleCommittee.setMembers, (next, QUORUM)));
+        members = next;
+        _valueReport(pool, 54e9, 0);
+        assertFalse(pool.poolSummary().isReportHeld, "confirms the old members' report");
+    }
+
+    /// @dev Spec 5.4: the same timelock operation also sets the committee as the pool's oracle again.
+    function test_newMembersWithSetRoleStartAWindowOfTheirOwn() public {
+        address[] memory next = _nextMembers();
+        address[] memory targets = new address[](2);
+        bytes[] memory calls = new bytes[](2);
+        (targets[0], targets[1]) = (d.committee, address(pool));
+        calls[0] = abi.encodeCall(IOracleCommittee.setMembers, (next, QUORUM));
+        calls[1] = abi.encodeCall(IStakingPool.setRole, (keccak256("ORACLE"), d.committee));
+        uint256[] memory values = new uint256[](2);
+        vm.prank(proposer);
+        d.timelock.scheduleBatch(targets, values, calls, bytes32(0), bytes32(0), TIMELOCK_DELAY);
+        vm.warp(block.timestamp + TIMELOCK_DELAY);
+        vm.prank(proposer);
+        d.timelock.executeBatch(targets, values, calls, bytes32(0), bytes32(0));
+        members = next;
+
+        _valueReport(pool, 54e9, 0);
+        assertTrue(pool.poolSummary().isReportHeld);
+        assertTrue(pool.poolSummary().isLossUnresolved);
+        _valueReport(pool, 54e9, 0);
+        assertFalse(pool.poolSummary().isLossUnresolved, "confirmed by the new members alone");
+    }
+
+    function _nextMembers() internal returns (address[] memory next) {
+        next = new address[](5);
+        for (uint256 i; i < next.length; ++i) {
+            next[i] = makeAddr(string.concat("next member", vm.toString(i)));
+        }
     }
 }

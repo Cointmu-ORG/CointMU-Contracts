@@ -13,7 +13,8 @@ struct PoolDefaults {
     uint16 bufferTargetBps;
     /// Most keys the operator may ever add.
     uint32 vettedKeyLimit;
-    uint16 maxRewardAprBps;
+    /// Above 10 000 on a small network, where rewards exceed the stake within a year.
+    uint32 maxRewardAprBps;
     uint16 maxLossBps;
     /// Longest time a single report's rise bound counts, in seconds.
     uint64 maxReportGap;
@@ -31,6 +32,15 @@ struct ExitClock {
     uint64 stakedAt;
     /// Slot of the last partial withdrawal request; 0 = never (spec 7.1 rule 8).
     uint64 lastPartialSlot;
+}
+
+/// @notice What an account paid for its free shares, in one storage slot. Zero for shares minted as
+///         commission.
+struct CostBasis {
+    /// Deposits minus the part of shares already requested for withdrawal, in wei.
+    uint192 assets;
+    /// Time of the account's last deposit; 0 = never.
+    uint64 lastDepositAt;
 }
 
 /// @title StakingPoolStorage
@@ -58,7 +68,7 @@ abstract contract StakingPoolStorage is IStakingPool {
         uint256 deadShares;
         mapping(address account => uint256) shares;
         mapping(address account => uint256) escrowedShares;
-        mapping(address account => uint256) costBasis;
+        mapping(address account => CostBasis) costBasis;
         // Accounting (spec 5.2).
         uint256 accountedBalance;
         uint256 reservedAssets;
@@ -67,6 +77,9 @@ abstract contract StakingPoolStorage is IStakingPool {
         uint64 clProcessedDepositsGwei;
         uint64 lastRefSlot;
         uint64 lastReportTimestamp;
+        /// Value the last report showed above the rise bound (spec 5.5), in wei. Held or staked
+        /// like any other CMU, but left out of totalAssets until later reports recognise it.
+        uint192 unrecognisedAssets;
         uint256 highWaterMark;
         // Commission.
         uint16 commissionBps;
@@ -74,16 +87,30 @@ abstract contract StakingPoolStorage is IStakingPool {
         uint64 pendingCommissionEta;
         // Parameters and pauses.
         uint256 minDeposit;
+        /// Paused by the owner, until the owner unpauses.
         bool depositsPaused;
         bool reportsPaused;
+        /// End of the guardian's last pause, or the time it was cut short; 0 = none.
+        uint64 guardianDepositsPauseEnd;
+        uint64 guardianReportsPauseEnd;
         // Held report (spec 5.5).
         bytes32 heldReportHash;
         uint64 heldRefSlot;
         uint64 firstHeldRefSlot;
         /// refSlot of the last report that could move the value, applied or held (spec 5.3);
-        /// 0 = none. Packed into the unused bytes of the held-report slot: no offset moves.
+        /// 0 = none. Packed with the held-report slot.
         uint64 lastValueRefSlot;
-        bytes32 heldReason;
+        /// Loss that opened the current loss window (spec 5.5), rounded up to gwei; 0 = none.
+        uint64 firstHeldLossGwei;
+        /// First refSlot of the open loss series: losses above the bound reported since, held or
+        /// rejected, with no value report applied in between (spec 5.5); 0 = none.
+        uint64 lossSeriesRefSlot;
+        /// Loss that opened the series, rounded up to gwei; 0 = a new oracle has not reported one
+        /// yet, so the next loss starts every clock again.
+        uint64 lossSeriesLossGwei;
+        /// Time for which losses were reported since the last applied value report, each gap
+        /// counted up to MAX_COUNTED_LOSS_GAP. Meaningful only while lossSeriesRefSlot is set.
+        uint64 lossReportedSeconds;
         // Withdrawal queue (spec 6).
         mapping(uint256 requestId => WithdrawalRequest) requests;
         mapping(address account => uint256[]) requestIdsOf;
@@ -101,6 +128,8 @@ abstract contract StakingPoolStorage is IStakingPool {
         uint32 stakedValidators;
         uint32 pendingValidators;
         uint32 exitingValidators;
+        /// Ids of removed keys that never got a deposit; `addValidators` reuses them, last first.
+        uint256[] freeValidatorIds;
         // Last on purpose: PoolDefaults may grow at its end only while no field follows it.
         PoolDefaults params;
     }
