@@ -61,7 +61,11 @@ beacon node must be checked by hand.
       (`ChainClockOffSlotGrid`); a re-genesised chain can still pass this by chance.
 - [ ] Code exists at the deposit contract `0x00000000219ab540356cBB839Cbe05303d7705Fa` and at
       the EIP-7002 withdrawal request contract `0x00000961Ef480Eb55e80D19ad83579A64c007002`
-      (else `MissingSystemContract`).
+      (else `MissingSystemContract`). The pool's constructor also refuses a deposit contract with other
+      code (`InvalidDepositContract`): `cast codehash <address> --rpc-url <rpc>` must print
+      `0x6c029a231254fadb724d63be769f75eedd66362df034a3e663252b49d062a666`.
+- [ ] The beacon node uses the same deposit contract: `DEPOSIT_CONTRACT_ADDRESS` in
+      `/eth/v1/config/spec` is the address above. The script cannot check this.
 - [ ] The pool's constants match the devnet beacon config (`/eth/v1/config/spec` on the
       devnet's beacon node; `test_poolConstantsMatchDevnetBeaconConfig` pins them):
 

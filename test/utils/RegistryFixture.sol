@@ -35,7 +35,9 @@ abstract contract RegistryFixture is SystemContracts {
     function setUp() public virtual {
         vm.warp(GENESIS_TIME + 30 days);
         _installDepositContract();
-        beacon = new UpgradeableBeacon(address(new PoolHarness(GENESIS_TIME, SECONDS_PER_SLOT)), beaconOwner);
+        beacon = new UpgradeableBeacon(
+            address(new PoolHarness(GENESIS_TIME, SECONDS_PER_SLOT, DEPOSIT_CONTRACT)), beaconOwner
+        );
         registry = new StakingPoolRegistry(owner, address(beacon), SEED, _defaults(), treasury);
         recipient = registry.commissionSplitter();
         vm.deal(owner, 1000 ether);

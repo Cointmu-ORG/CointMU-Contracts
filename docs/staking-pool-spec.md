@@ -62,7 +62,7 @@ flowchart LR
     R -- "deploys" --> P
     R -- "deploys once (constructor)" --> CS
     P -. "implementation()" .-> B
-    P -- "deposit()" --> DC[Deposit contract<br/>0x0000…219ab5…7705Fa]
+    P -- "deposit()" --> DC[Deposit contract<br/>address per chain]
     P -- "exit / partial request" --> WR[EIP-7002 contract<br/>0x0000…0961Ef…c007002]
     P -- "commission shares" --> CS[CommissionSplitter]
     CS -- "CMU, operator part" --> OP
@@ -1175,7 +1175,7 @@ requests, claims and exits stay open in every case.
 |---|---|---|
 | `claim` payout | The ticket owner (may be a contract) | Checks-effects-interactions plus a transient-storage reentrancy lock (`ReentrancyGuardTransient`, EIP-1153) |
 | Fee refund in exit functions | `msg.sender` | Same lock; refund last |
-| Beacon deposit | Deposit contract (system, fixed address) | Fixed address, value from the buffer accounting |
+| Beacon deposit | The chain's deposit contract (`depositContract()`), an immutable of the implementation. The constructor refuses any code but the official contract's | No role can change it; only an upgrade can. Value from the buffer accounting |
 | Exit / partial request | EIP-7002 contract (system, fixed address) | Exact fee, failed call reverts (`ExitRequestFailed`) |
 | `onCommissionMinted` in a report | The commission splitter (`commissionRecipient`): the registry's own splitter at creation (11); only the timelocked owner can change it later | Called after the shares are minted; the splitter only writes its own storage and cannot call back into the pool (9.1) |
 
@@ -1392,7 +1392,7 @@ beacon API (`/eth/v1/config/spec`). Nothing was written.
 
 | Item | Value |
 |---|---|
-| Deposit contract | `0x00000000219ab540356cBB839Cbe05303d7705Fa`, code present (6358 bytes) |
+| Deposit contract | `0x00000000219ab540356cBB839Cbe05303d7705Fa`, code present (6358 bytes). Other chains can have it elsewhere: chain 1912 does |
 | EIP-7002 withdrawal requests | `0x00000961Ef480Eb55e80D19ad83579A64c007002`, code present; current fee 1 wei |
 | EIP-7251 consolidation requests | `0x0000BBdDc7CE488642fb579F8B00f3a590007251`, code present |
 | EIP-4788 beacon roots | `0x000F3df6D732807Ef1319fB7B8bB8522d0Beac02`, code present |

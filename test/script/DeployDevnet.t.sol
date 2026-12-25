@@ -140,10 +140,8 @@ contract DeployDevnetTest is SystemContracts {
     // ---------------------------------------------------------------------------------------
 
     function test_refusesMissingDepositContract() public {
-        vm.etch(PoolConstants.DEPOSIT_CONTRACT, "");
-        vm.expectRevert(
-            abi.encodeWithSelector(DeployDevnet.MissingSystemContract.selector, PoolConstants.DEPOSIT_CONTRACT)
-        );
+        vm.etch(DEPOSIT_CONTRACT, "");
+        vm.expectRevert(abi.encodeWithSelector(DeployDevnet.MissingSystemContract.selector, DEPOSIT_CONTRACT));
         _dryRun(_inputs());
     }
 
@@ -162,6 +160,7 @@ contract DeployDevnetTest is SystemContracts {
         address timelock = address(d.timelock);
 
         assertEq(d.beacon.owner(), timelock, "beacon owner");
+        assertEq(IStakingPool(d.implementation).depositContract(), DEPOSIT_CONTRACT, "deposit contract");
         assertEq(d.beacon.implementation(), d.implementation, "beacon implementation");
         assertEq(d.registry.owner(), timelock, "registry owner");
         assertEq(d.registry.beacon(), address(d.beacon), "registry beacon");

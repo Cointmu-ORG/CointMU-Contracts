@@ -30,7 +30,8 @@ docs/static-analysis.md)`, and the reason is in this table. No detector is turne
 |---|---|---|
 | `arbitrary-send-eth` | `PoolWithdrawals._sendToCaller` | Sends only to `msg.sender`: a claimant (`claim` checks the ticket owner) or a fee payer getting their own excess `msg.value` back. Runs under the reentrancy lock, after all state changes. A failed send reverts the whole call (`TransferFailed`), so no CMU leaks into rewards. |
 | `calls-loop` | `ExitLogic._request` | Calls only the EIP-7002 system contract (fixed address, not user-controlled) once per validator id in a caller-sized batch. A failure reverts the batch with `ExitRequestFailed(id)`; nothing can block other users. |
-| `calls-loop` | `ValidatorLogic._beaconDeposit` | Calls only the beacon deposit contract (fixed address) once per validator in an operator-sized batch. A failure reverts the batch. |
+| `arbitrary-send-eth` | `ValidatorLogic._beaconDeposit` | Slither sees the deposit contract as a parameter. Its only two callers, `PoolValidators.predeposit` and `stake`, pass the implementation's immutable, whose code hash the constructor checked. No caller can choose the address. |
+| `calls-loop` | `ValidatorLogic._beaconDeposit` | Calls only the beacon deposit contract (an immutable, code hash checked at construction) once per validator in an operator-sized batch. A failure reverts the batch. |
 | `reentrancy-events` | `ExitLogic.requestExits` | Inside the loop, each event is emitted before its own EIP-7002 call; slither flags it against the previous iteration's call. The target is the fixed system contract, and every entry point runs under the pool's reentrancy lock. |
 | `arbitrary-send-eth`, `missing-zero-check` | `CommissionSplitter.release` | Pull payment (spec 9.1): sends a payee only its own credit, never to the caller, after zeroing it. `payee` cannot be zero with a credit: operators and treasuries are never zero, and a request's payee is set only by `requestRedeem`. A rejected send reverts (`TransferFailed`) and blocks only that payee. Re-entry finds a zero credit (`test_release_reentryPaysOnce`). |
 | `missing-zero-check` | `CommissionSplitter.claimRedeem` (`_claimingPool = pool`) | `pool` has just passed `registry.isPool`, which is never true for the zero address. |
@@ -54,4 +55,4 @@ docs/static-analysis.md)`, and the reason is in this table. No detector is turne
 | `low-level-calls` | `PoolWithdrawals._sendToCaller` | Plain CMU transfer with all gas, result checked (see `arbitrary-send-eth`). |
 | `assembly` | `StakingPoolRegistry.poolsOf` | Shrinks the result array to the number of matches (`memory-safe`). |
 | `low-level-calls` | `CommissionSplitter.release` | Plain CMU transfer with all gas, result checked (see `arbitrary-send-eth`). |
-| `naming-convention` | `StakingPoolStorage.GENESIS_TIME`, `SECONDS_PER_SLOT` | Immutables are named like constants (UPPER_CASE) throughout this codebase. |
+| `naming-convention` | `StakingPoolStorage.GENESIS_TIME`, `SECONDS_PER_SLOT`, `DEPOSIT_CONTRACT` | Immutables are named like constants (UPPER_CASE) throughout this codebase. |

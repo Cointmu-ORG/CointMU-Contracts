@@ -35,6 +35,8 @@ contract DeployDevnet is Script {
     /// 2026-12-16 re-genesis. A pool built with another clock would compute every slot wrong.
     uint64 public constant DEVNET_GENESIS_TIME = 1_797_407_848;
     uint64 public constant SECONDS_PER_SLOT = 6;
+    /// The devnet's deposit contract, in its genesis at the address Ethereum mainnet uses.
+    address public constant DEPOSIT_CONTRACT = 0x00000000219ab540356cBB839Cbe05303d7705Fa;
     /// A4: one hour on the devnet.
     uint256 public constant TIMELOCK_DELAY = 1 hours;
     /// D13: every pool is seeded with 1 CMU.
@@ -115,8 +117,8 @@ contract DeployDevnet is Script {
     }
 
     function _checkSystemContracts() internal view {
-        if (PoolConstants.DEPOSIT_CONTRACT.code.length == 0) {
-            revert MissingSystemContract(PoolConstants.DEPOSIT_CONTRACT);
+        if (DEPOSIT_CONTRACT.code.length == 0) {
+            revert MissingSystemContract(DEPOSIT_CONTRACT);
         }
         if (PoolConstants.WITHDRAWAL_REQUESTS.code.length == 0) {
             revert MissingSystemContract(PoolConstants.WITHDRAWAL_REQUESTS);
@@ -127,6 +129,7 @@ contract DeployDevnet is Script {
         cfg.deployer = deployer;
         cfg.genesisTime = inputs.genesisTime;
         cfg.secondsPerSlot = inputs.secondsPerSlot;
+        cfg.depositContract = DEPOSIT_CONTRACT;
         cfg.timelockDelay = TIMELOCK_DELAY;
         cfg.proposer = inputs.multisig;
         cfg.guardian = inputs.multisig;

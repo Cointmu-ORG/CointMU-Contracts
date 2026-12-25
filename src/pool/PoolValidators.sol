@@ -35,7 +35,7 @@ abstract contract PoolValidators is PoolReports {
         _onlyOperator();
         _requireStakingOpen();
         _requireBuffer(validatorIds.length * PoolConstants.PREDEPOSIT_GWEI * PoolConstants.WEI_PER_GWEI);
-        ValidatorLogic.predeposit(_layout(), validatorIds);
+        ValidatorLogic.predeposit(_layout(), validatorIds, DEPOSIT_CONTRACT);
     }
 
     /// @inheritdoc IStakingPool
@@ -43,7 +43,12 @@ abstract contract PoolValidators is PoolReports {
         _onlyOperator();
         _requireStakingOpen();
         _requireBuffer(validatorIds.length * STAKE_TOP_UP_GWEI * PoolConstants.WEI_PER_GWEI);
-        ValidatorLogic.stake(_layout(), validatorIds, STAKE_TOP_UP_GWEI);
+        ValidatorLogic.stake(_layout(), validatorIds, STAKE_TOP_UP_GWEI, DEPOSIT_CONTRACT);
+    }
+
+    /// @inheritdoc IStakingPool
+    function depositContract() external view returns (address) {
+        return DEPOSIT_CONTRACT;
     }
 
     /// @inheritdoc IStakingPool

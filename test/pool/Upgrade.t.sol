@@ -50,7 +50,7 @@ contract UpgradeTest is SystemContracts {
         vm.warp(GENESIS_TIME + 30 days);
         _installDepositContract();
         recipient = address(new SplitterMock());
-        implementation = new StakingPool(GENESIS_TIME, SECONDS_PER_SLOT);
+        implementation = new StakingPool(GENESIS_TIME, SECONDS_PER_SLOT, DEPOSIT_CONTRACT);
         beacon = new UpgradeableBeacon(address(implementation), beaconOwner);
         pool = StakingPool(payable(_newPool(1 ether)));
         vm.deal(alice, 1000 ether);
@@ -277,7 +277,7 @@ contract UpgradeTest is SystemContracts {
         address before = address(pool);
         bytes memory snapshot = _snapshot();
 
-        StakingPoolV2Mock next = new StakingPoolV2Mock(GENESIS_TIME, SECONDS_PER_SLOT);
+        StakingPoolV2Mock next = new StakingPoolV2Mock(GENESIS_TIME, SECONDS_PER_SLOT, DEPOSIT_CONTRACT);
         vm.prank(beaconOwner);
         beacon.upgradeTo(address(next));
 
@@ -294,7 +294,7 @@ contract UpgradeTest is SystemContracts {
     }
 
     function test_upgrade_onlyBeaconOwner() public {
-        StakingPoolV2Mock next = new StakingPoolV2Mock(GENESIS_TIME, SECONDS_PER_SLOT);
+        StakingPoolV2Mock next = new StakingPoolV2Mock(GENESIS_TIME, SECONDS_PER_SLOT, DEPOSIT_CONTRACT);
         vm.prank(owner);
         vm.expectRevert();
         beacon.upgradeTo(address(next));
@@ -305,7 +305,7 @@ contract UpgradeTest is SystemContracts {
     function test_storageLayout_offsetsPinnedAcrossUpgrade() public {
         _history();
         _assertOffsets();
-        StakingPoolV2Mock next = new StakingPoolV2Mock(GENESIS_TIME, SECONDS_PER_SLOT);
+        StakingPoolV2Mock next = new StakingPoolV2Mock(GENESIS_TIME, SECONDS_PER_SLOT, DEPOSIT_CONTRACT);
         vm.prank(beaconOwner);
         beacon.upgradeTo(address(next));
         _assertOffsets();

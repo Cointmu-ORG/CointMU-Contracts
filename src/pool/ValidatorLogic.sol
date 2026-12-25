@@ -47,23 +47,32 @@ library ValidatorLogic {
     }
 
     /// @notice Sends the 1 CMU pre-deposit for each Registered key. The caller checked the buffer.
-    function predeposit(StakingPoolStorage.Layout storage l, uint256[] calldata validatorIds) external {
+    /// @param depositContract The pool's immutable, which a library cannot read itself.
+    function predeposit(StakingPoolStorage.Layout storage l, uint256[] calldata validatorIds, address depositContract)
+        external
+    {
         for (uint256 i; i < validatorIds.length; ++i) {
             uint256 id = validatorIds[i];
             l.requireStatus(id, IStakingPool.ValidatorStatus.Registered);
             l.setStatus(id, IStakingPool.ValidatorStatus.Predeposited);
-            _beaconDeposit(l, id, PoolConstants.PREDEPOSIT_GWEI, true);
+            _beaconDeposit(l, depositContract, id, PoolConstants.PREDEPOSIT_GWEI, true);
         }
     }
 
     /// @notice Tops each Confirmed key up to 32 CMU. The caller checked the buffer.
-    function stake(StakingPoolStorage.Layout storage l, uint256[] calldata validatorIds, uint64 topUpGwei) external {
+    /// @param depositContract The pool's immutable, which a library cannot read itself.
+    function stake(
+        StakingPoolStorage.Layout storage l,
+        uint256[] calldata validatorIds,
+        uint64 topUpGwei,
+        address depositContract
+    ) external {
         for (uint256 i; i < validatorIds.length; ++i) {
             uint256 id = validatorIds[i];
             l.requireStatus(id, IStakingPool.ValidatorStatus.Confirmed);
             l.setStatus(id, IStakingPool.ValidatorStatus.Staked);
             l.exitClocks[id].stakedAt = uint64(block.timestamp);
-            _beaconDeposit(l, id, topUpGwei, false);
+            _beaconDeposit(l, depositContract, id, topUpGwei, false);
         }
     }
 
@@ -171,9 +180,14 @@ library ValidatorLogic {
     }
 
     /// @dev Sends `amountGwei` to the deposit contract with credentials and root built here.
-    function _beaconDeposit(StakingPoolStorage.Layout storage l, uint256 id, uint64 amountGwei, bool isPredeposit)
-        private
-    {
+    // slither-disable-next-line arbitrary-send-eth (triaged in docs/static-analysis.md)
+    function _beaconDeposit(
+        StakingPoolStorage.Layout storage l,
+        address depositContract,
+        uint256 id,
+        uint64 amountGwei,
+        bool isPredeposit
+    ) private {
         IStakingPool.Validator storage v = l.validators[id];
         uint256 value = uint256(amountGwei) * PoolConstants.WEI_PER_GWEI;
         l.accountedBalance -= value;
@@ -186,9 +200,7 @@ library ValidatorLogic {
         bytes32 root = DepositData.dataRoot(pubkey, credentials, signature, amountGwei);
         emit IStakingPool.ValidatorDeposited(id, pubkey, amountGwei, isPredeposit);
         // slither-disable-next-line calls-loop (triaged in docs/static-analysis.md)
-        IDepositContract(PoolConstants.DEPOSIT_CONTRACT).deposit{value: value}(
-            pubkey, abi.encodePacked(credentials), signature, root
-        );
+        IDepositContract(depositContract).deposit{value: value}(pubkey, abi.encodePacked(credentials), signature, root);
     }
 
     /// @dev Ids strictly increasing (so no duplicates), each known and in an allowed status.

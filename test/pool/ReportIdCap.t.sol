@@ -22,7 +22,7 @@ contract ReportIdCapTest is PoolFixture {
 
     function setUp() public override {
         super.setUp();
-        unbounded = new PoolHarness(GENESIS_TIME, SECONDS_PER_SLOT);
+        unbounded = new PoolHarness(GENESIS_TIME, SECONDS_PER_SLOT, DEPOSIT_CONTRACT);
         unbounded.exposed_initializePool{value: SEED}(_params(), _defaults(), owner, registry);
         PoolHarness split = pool;
         _prepare(split);

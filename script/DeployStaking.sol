@@ -5,6 +5,7 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {UpgradeableBeacon} from "@openzeppelin/contracts/proxy/beacon/UpgradeableBeacon.sol";
 import {StakingTimelock} from "../src/governance/StakingTimelock.sol";
 import {ICommissionSplitter} from "../src/interfaces/ICommissionSplitter.sol";
+import {IStakingPool} from "../src/interfaces/IStakingPool.sol";
 import {OracleCommittee} from "../src/oracle/OracleCommittee.sol";
 import {PoolConstants} from "../src/pool/PoolConstants.sol";
 import {StakingPool} from "../src/pool/StakingPool.sol";
@@ -19,6 +20,8 @@ struct DeployConfig {
     address deployer;
     uint64 genesisTime;
     uint64 secondsPerSlot;
+    /// The chain's beacon deposit contract: DEPOSIT_CONTRACT_ADDRESS in its beacon config.
+    address depositContract;
     /// Timelock delay in seconds (A4): devnet 19129 one hour, chain 1912 at least 7 days.
     uint256 timelockDelay;
     /// The 2-of-3 maintainers multisig: the timelock's proposer and executor (D4).
@@ -91,7 +94,7 @@ library DeployStaking {
         d.timelock.grantRole(d.timelock.CANCELLER_ROLE(), cfg.guardian);
         d.timelock.renounceRole(d.timelock.DEFAULT_ADMIN_ROLE(), cfg.deployer);
 
-        d.implementation = address(new StakingPool(cfg.genesisTime, cfg.secondsPerSlot));
+        d.implementation = address(new StakingPool(cfg.genesisTime, cfg.secondsPerSlot, cfg.depositContract));
         d.beacon = new UpgradeableBeacon(d.implementation, address(d.timelock));
         d.registry =
             new StakingPoolRegistry(address(d.timelock), address(d.beacon), cfg.seedAssets, cfg.defaults, cfg.treasury);
@@ -115,6 +118,7 @@ library DeployStaking {
         _require(d.timelock.getMinDelay() == cfg.timelockDelay, "timelock delay");
         _require(d.beacon.owner() == timelock, "beacon owner");
         _require(d.beacon.implementation() == d.implementation, "beacon implementation");
+        _require(IStakingPool(d.implementation).depositContract() == cfg.depositContract, "deposit contract");
         _require(d.registry.owner() == timelock, "registry owner");
         _require(d.registry.beacon() == address(d.beacon), "registry beacon");
         _require(d.registry.seedAssets() == cfg.seedAssets, "registry seed");

@@ -91,7 +91,7 @@ contract GovernanceScenarioTest is ScenarioBase {
         IStakingPool second = _createPool("Second pool", makeAddr("secondOperator"));
         _stakedPool(pool, operator);
         uint256 assets = pool.totalAssets();
-        address v2 = address(new StakingPoolV2Mock(GENESIS_TIME, SECONDS_PER_SLOT));
+        address v2 = address(new StakingPoolV2Mock(GENESIS_TIME, SECONDS_PER_SLOT, DEPOSIT_CONTRACT));
 
         vm.prank(proposer);
         vm.expectRevert(abi.encodeWithSignature("OwnableUnauthorizedAccount(address)", proposer));

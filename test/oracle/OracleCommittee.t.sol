@@ -157,7 +157,7 @@ contract OracleCommitteeTest is CommitteeFixture {
     }
 
     function test_nonRegistryPoolRejected() public {
-        PoolHarness stray = new PoolHarness(GENESIS_TIME, SECONDS_PER_SLOT);
+        PoolHarness stray = new PoolHarness(GENESIS_TIME, SECONDS_PER_SLOT, DEPOSIT_CONTRACT);
         IStakingPool.OracleReport memory r = _report();
         vm.prank(members[0]);
         vm.expectRevert(abi.encodeWithSelector(IOracleCommittee.UnknownPool.selector, address(stray)));

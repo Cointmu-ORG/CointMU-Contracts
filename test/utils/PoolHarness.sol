@@ -10,7 +10,9 @@ import {PoolDefaults} from "../../src/pool/StakingPoolStorage.sol";
 /// @dev Test-only StakingPool with `exposed_*` functions that read and set internal state
 ///      directly. Unit tests use it; Upgrade.t.sol tests the real StakingPool behind a proxy.
 contract PoolHarness is StakingPool {
-    constructor(uint64 genesisTime, uint64 secondsPerSlot) StakingPool(genesisTime, secondsPerSlot) {}
+    constructor(uint64 genesisTime, uint64 secondsPerSlot, address depositContract_)
+        StakingPool(genesisTime, secondsPerSlot, depositContract_)
+    {}
 
     // ---------------------------------------------------------------------------------------
     // Exposed internals
