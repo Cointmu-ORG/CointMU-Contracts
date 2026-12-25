@@ -304,8 +304,9 @@ consecutive reports**:
    `clProcessedDepositsGwei` with `elReceivedWei` = 0, and carries the next 300 ids. All
    continuations land before S + 7 200.
 3. Each id goes in exactly one report of the batch, in the list it belongs to; each list stays
-   strictly increasing within its report. `finalizeUpToRequestId` may be repeated or raised in
-   continuations; each report finalizes at most 30 requests (below).
+   strictly increasing within its report. `finalizeUpToRequestId` may be repeated in
+   continuations, but not raised above the opening report's limit (5.8 rule 3); each report
+   finalizes at most 30 requests (below).
 4. If the opening report is held, the continuations wait until the hold is resolved (they revert
    with `ReportIsHeld` meanwhile). Ids that do not fit before S + 7 200 go with the next frame's
    value report.
@@ -615,6 +616,9 @@ same public rules to the same state, so honest members always build the same rep
    `refSlot`, or 0 when rule 4 says wait. A ticket created after the snapshot may react to news the
    snapshot does not show yet. An unresolved loss needs no rule: the pool itself then finalizes nothing,
    and finalizes again in the report that resolves it (5.5).
+   - **In a continuation** the limit is `nextRequestId() - 1` read at the `refSlot` of the *opening*
+     report, because tickets are paid at that report's price. Later tickets wait for the next value
+     report. The pool does not check this: it finalizes any existing ticket up to the given id.
 4. **No finalization before a large slashing penalty.** The main penalty of a slashing lands 4 096 epochs
    after it (9.1 days at 6 s slots, 18.2 days at 12 s), but its size can be estimated at once. While the
    estimate for the pool is above 0.1 % of `totalAssets()`, `finalizeUpToRequestId` is 0:
