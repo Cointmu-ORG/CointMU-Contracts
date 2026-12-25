@@ -4,8 +4,11 @@ pragma solidity 0.8.39;
 /// @title PoolConstants
 /// @notice Fixed addresses, ids and numbers of the staking pool (spec docs/staking-pool-spec.md).
 library PoolConstants {
-    // System contracts (spec 17, verified on the devnet).
-    address internal constant DEPOSIT_CONTRACT = 0x00000000219ab540356cBB839Cbe05303d7705Fa;
+    /// @notice Hash of the runtime code of the official beacon deposit contract. Its address differs
+    ///         per chain, its code does not (test/fixtures/README.md).
+    bytes32 internal constant DEPOSIT_CONTRACT_CODE_HASH =
+        0x6c029a231254fadb724d63be769f75eedd66362df034a3e663252b49d062a666;
+    // System contract (spec 17, verified on the devnet).
     address internal constant WITHDRAWAL_REQUESTS = 0x00000961Ef480Eb55e80D19ad83579A64c007002;
 
     /// @notice Holder of the dead shares minted from the seed (spec 4.1); it never calls the pool.

@@ -2,6 +2,7 @@
 pragma solidity 0.8.39;
 
 import {IStakingPool} from "../interfaces/IStakingPool.sol";
+import {PoolConstants} from "./PoolConstants.sol";
 
 /// @notice Owner parameters a pool starts with (D13), set by the registry at creation. All but
 ///         `commissionTimelock` can be changed later with `setParameter`.
@@ -52,6 +53,8 @@ abstract contract StakingPoolStorage is IStakingPool {
     /// @notice Beacon genesis time and slot length, for the report's future-slot check.
     uint64 internal immutable GENESIS_TIME;
     uint64 internal immutable SECONDS_PER_SLOT;
+    /// @notice The chain's beacon deposit contract. No role can change it.
+    address internal immutable DEPOSIT_CONTRACT;
 
     /// @custom:storage-location erc7201:cointmu.storage.StakingPool
     struct Layout {
@@ -134,10 +137,14 @@ abstract contract StakingPoolStorage is IStakingPool {
         PoolDefaults params;
     }
 
-    constructor(uint64 genesisTime, uint64 secondsPerSlot) {
+    constructor(uint64 genesisTime, uint64 secondsPerSlot, address depositContract_) {
         if (secondsPerSlot == 0) revert ZeroAmount();
+        if (depositContract_.codehash != PoolConstants.DEPOSIT_CONTRACT_CODE_HASH) {
+            revert InvalidDepositContract(depositContract_);
+        }
         GENESIS_TIME = genesisTime;
         SECONDS_PER_SLOT = secondsPerSlot;
+        DEPOSIT_CONTRACT = depositContract_;
     }
 
     function _layout() internal pure returns (Layout storage l) {

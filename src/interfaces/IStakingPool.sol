@@ -288,6 +288,8 @@ interface IStakingPool {
     error Unauthorized(address caller);
     /// @notice A required address argument was zero.
     error ZeroAddress();
+    /// @notice The code at `account` is not the official beacon deposit contract.
+    error InvalidDepositContract(address account);
     /// @notice A required amount argument was zero.
     error ZeroAmount();
     /// @notice `deposit` received less than `minDeposit`.
@@ -618,6 +620,10 @@ interface IStakingPool {
 
     /// @notice 0x02 withdrawal credentials of this pool: 0x02 ++ 11 zero bytes ++ address(this).
     function withdrawalCredentials() external view returns (bytes32);
+
+    /// @notice The beacon deposit contract all deposits go to. Fixed in the implementation, so it can
+    ///         also be read from the implementation itself.
+    function depositContract() external view returns (address);
 
     /// @notice CMU each validator is staked up to, in gwei (32 CMU in v1).
     function stakePerValidatorGwei() external view returns (uint64);

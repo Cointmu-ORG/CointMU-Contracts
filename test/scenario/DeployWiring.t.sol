@@ -53,10 +53,16 @@ contract DeployWiringTest is ScenarioBase {
     }
 
     function test_wrongBeaconImplementation() public {
-        address other = address(new StakingPool(GENESIS_TIME, SECONDS_PER_SLOT));
+        address other = address(new StakingPool(GENESIS_TIME, SECONDS_PER_SLOT, DEPOSIT_CONTRACT));
         _asTimelock();
         d.beacon.upgradeTo(other);
         _expectMismatch("beacon implementation", d, _config());
+    }
+
+    function test_wrongDepositContract() public {
+        DeployConfig memory cfg = _config();
+        cfg.depositContract = _createDepositContract();
+        _expectMismatch("deposit contract", d, cfg);
     }
 
     function test_wrongRegistryOwner() public {

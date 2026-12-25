@@ -37,7 +37,7 @@ abstract contract PoolFixture is SystemContracts {
         _installDepositContract();
         splitter = new SplitterMock();
         recipient = address(splitter);
-        pool = new PoolHarness(GENESIS_TIME, SECONDS_PER_SLOT);
+        pool = new PoolHarness(GENESIS_TIME, SECONDS_PER_SLOT, DEPOSIT_CONTRACT);
         pool.exposed_initializePool{value: SEED}(_params(), _defaults(), owner, registry);
         vm.deal(alice, 1_000_000 ether);
         vm.deal(bob, 1_000_000 ether);

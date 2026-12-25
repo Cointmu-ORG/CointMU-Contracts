@@ -58,6 +58,7 @@ abstract contract ScenarioBase is SystemContracts {
         cfg.deployer = address(this);
         cfg.genesisTime = GENESIS_TIME;
         cfg.secondsPerSlot = SECONDS_PER_SLOT;
+        cfg.depositContract = DEPOSIT_CONTRACT;
         cfg.timelockDelay = TIMELOCK_DELAY;
         cfg.proposer = proposer;
         cfg.guardian = guardian;

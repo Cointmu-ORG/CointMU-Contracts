@@ -18,7 +18,11 @@ import {PoolDefaults, StakingPoolStorage} from "./StakingPoolStorage.sol";
 contract StakingPool is PoolViews, Initializable {
     /// @param genesisTime Beacon chain genesis time, in seconds.
     /// @param secondsPerSlot Beacon slot length, in seconds.
-    constructor(uint64 genesisTime, uint64 secondsPerSlot) StakingPoolStorage(genesisTime, secondsPerSlot) {
+    /// @param depositContract_ The chain's beacon deposit contract. An upgrade must pass the address
+    ///        the current implementation returns from `depositContract()`.
+    constructor(uint64 genesisTime, uint64 secondsPerSlot, address depositContract_)
+        StakingPoolStorage(genesisTime, secondsPerSlot, depositContract_)
+    {
         _disableInitializers();
     }
 

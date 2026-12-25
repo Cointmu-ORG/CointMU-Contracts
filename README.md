@@ -59,7 +59,9 @@ five external libraries: `ValidatorLogic`, `ExitLogic`, `ReportChecks`, `Withdra
      address.
   2. Deploy the new implementation, linked to those addresses (`forge create --libraries
      src/pool/ValidatorLogic.sol:ValidatorLogic:<address> ...`). Its constructor disables
-     initializers.
+     initializers. Pass the same genesis time, slot length and deposit contract as before, and compare
+     `depositContract()` of the old and the new implementation: the constructor checks the code at that
+     address, not which copy of it the beacon chain uses.
   3. The timelock calls `UpgradeableBeacon.upgradeTo(newImplementation)`. Every pool switches at
      once; pool addresses, and so withdrawal credentials, do not change.
 - **Before the first release** the layout still changes in ways these rules forbid. Never upgrade a
