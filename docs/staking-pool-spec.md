@@ -89,7 +89,7 @@ changed) and a new implementation linked to them, then points the beacon at it; 
 | Owner | `StakingTimelock`, delay ≥ 7 days; proposer and executor = 2-of-3 maintainers multisig (D4) | Set parameters and roles, unpause, cancel a commission increase, set the commission recipient, request exits, confirm or reject a held report, create and seed pools, upgrade (via the beacon), set the splitter's ratio and treasury | Act without the timelock delay |
 | Guardian | 2-of-3 maintainers multisig, no timelock (D4, D17) | `pauseDeposits`, `pauseReports`; confirm or reject a held report (5.5, D17); cancel queued timelock operations (canceller role) | Unpause, pause for more than 14 days at a time, block its own replacement, move funds, change parameters |
 | Operator | One per pool, chosen at creation | Add or remove keys, pre-deposit, stake, request exits and partial withdrawals, propose commission | Move CMU anywhere but the deposit contract; raise commission without the timelock or above the cap |
-| Oracle | 3-of-5 committee contract, members independent of the operators (devnet: one EOA), D3 | `submitReport` within bounds | Move CMU; skip the bounds |
+| Oracle | 3-of-5 committee contract, members independent of the operators (devnet: one EOA), D3. For now the maintainers run every member (5.4) | `submitReport` within bounds | Move CMU; skip the bounds |
 | Commission recipient | The commission splitter (D9, section 9.1) | Receives commission as shares, attributes them per report to the operator and treasury of that moment, redeems each payee's shares through the queue like any user | Anything else |
 | Anyone | | `deposit`, `requestWithdraw`, `claim` (own tickets), `applyCommission`, `triggerForcedExits` when eligible | |
 
@@ -249,11 +249,12 @@ id lists only move statuses and never enter the valuation (`totalAssets` = buffe
 `clBalanceGwei` + in-flight deposits, 5.2), so a report that lists some validators and not
 others still counts every validator exactly once:
 
-1. `clBalanceGwei` covers **every validator whose withdrawal credentials equal
-   `withdrawalCredentials()`**, whatever its status in the pool and whether or not this report
-   lists it. A pre-deposited key that is not confirmed yet counts its 1 CMU here once the
-   beacon chain has processed the deposit; leaving it out would show its 1 CMU as a loss, and
-   confirming it later as a rise. Keys with foreign credentials (front-run, 10.1) are not pool
+1. `clBalanceGwei` covers **every validator of the pool**: its key received a deposit from the pool
+   (`depositedGwei > 0`) and its withdrawal credentials equal `withdrawalCredentials()`. Its status in
+   the pool does not matter, nor whether this report lists it. The balance of any other validator with
+   these credentials reaches the pool as `elReceivedWei` when it is swept. A pre-deposited key that is
+   not confirmed yet counts its 1 CMU here once the beacon chain has processed the deposit; leaving it
+   out would show its 1 CMU as a loss, and confirming it later as a rise. Keys with foreign credentials (front-run, 10.1) are not pool
    validators: their processed pre-deposit is in `clProcessedDepositsGwei` and in no balance,
    which is the 1 CMU loss of D8, recognised once, whether or not the key is listed as invalid.
 2. A **continuation** repeats the `clBalanceGwei` and `clProcessedDepositsGwei` of the report
@@ -299,10 +300,10 @@ consecutive reports**:
 
 1. The **opening report** is the frame's value report at `refSlot` S, with its full snapshot
    (5.3 snapshot rules) and the first 300 ids.
-2. Each **continuation** takes the next `refSlot` (S + 1, S + 2, ...; any slot above the last
-   report, not in the future and not too old), repeats the opening report's `clBalanceGwei` and
-   `clProcessedDepositsGwei` with `elReceivedWei` = 0, and carries the next 300 ids. All
-   continuations land before S + 7 200.
+2. Each **continuation** takes a later `refSlot` (the pool accepts any slot above the last
+   report, not in the future and not too old; the oracle software picks it by 5.8 rule 5), repeats
+   the opening report's `clBalanceGwei` and `clProcessedDepositsGwei` with `elReceivedWei` = 0, and
+   carries the next 300 ids. Every continuation's `refSlot` is below S + 7 200.
 3. Each id goes in exactly one report of the batch, in the list it belongs to; each list stays
    strictly increasing within its report. `finalizeUpToRequestId` may be repeated in
    continuations, but not raised above the opening report's limit (5.8 rule 3); each report
@@ -311,8 +312,9 @@ consecutive reports**:
    with `ReportIsHeld` meanwhile). Ids that do not fit before S + 7 200 go with the next frame's
    value report.
 
-Five reports therefore move 1 500 statuses in about 30 s, with the same final state as one
-unbounded report: the value moves once, in the opening report.
+Five reports therefore move 1 500 statuses, with the same final state as one unbounded report: the
+value moves once, in the opening report. Each continuation waits until its `refSlot` is final, about
+10 minutes at 6 s slots.
 
 **At most 30 finalizations per report.** One report finalizes at most
 `MAX_FINALIZATIONS_PER_REPORT` = 30 withdrawal requests, in id order, from
@@ -403,6 +405,20 @@ What a dishonest or compromised oracle (quorum) can do, and what limits it:
 
 The operator should **not** be the oracle, because the operator benefits from an inflated price
 (commission). The full threat model, across all actors, is in 12.5.
+
+**Who runs the members today.** Independent members are the target of D3, not the current state. For
+now the maintainers run every member on their own servers, one key and one instance per server. **The
+pools therefore trust the maintainers** for validator balances, exits and the timing of withdrawals:
+
+- The committee protects against a failed or misconfigured server, not against the maintainers.
+- The guardian and the timelock's proposer are the maintainers too. Where this document relies on the
+  oracle quorum and the guardian being different parties (5.5, 12.5, D17), that protection starts with
+  members outside the maintainers.
+- If the maintainers also operate a pool, the operator is not separate from the oracle either.
+- The committee starts with 3 members and a quorum of 2. It grows to 5 members and a quorum of 3 when five
+  servers exist, and before pools take deposits from anyone other than the maintainers.
+- A member is replaced with `setMembers` and an instance run by the new member. Neither the contracts nor
+  the oracle software change.
 
 ### 5.5 Sanity bounds
 
@@ -536,8 +552,8 @@ The guardian (the 2-of-3 maintainers multisig) confirms a held report, together 
 quorum that submitted it (D17). The timelocked owner can also confirm, but only after its delay;
 the guardian exists so that a real loss does not freeze finalization for
 the whole timelock delay. A confirmed report therefore needs both the oracle quorum and the
-guardian multisig to agree. Every bound value is an owner parameter, so changing one goes through
-the timelock. The values are fixed for now and are to be revisited after the devnet rehearsal
+guardian multisig to agree; for now both are the maintainers (5.4). Every bound value is an owner
+parameter, so changing one goes through the timelock. The values are fixed for now and are to be revisited after the devnet rehearsal
 (D13, section 18).
 
 ### 5.6 Worked example
@@ -597,13 +613,15 @@ Optimistic balances are decided once v1 is running.
 
 ### 5.8 Rules for the oracle software
 
-The pool cannot check these rules: they need beacon state it does not see. The oracle software is not in
-this repository. **It must follow them before a pool takes user deposits.** Every member applies the
-same public rules to the same state, so honest members always build the same report hash.
+The pool cannot check these rules: they need beacon state it does not see. The oracle software is in
+[CointMU-Oracle](https://github.com/Cointmu-ORG/CointMU-Oracle). **It must follow them before a pool
+takes user deposits.** Every member applies the same public rules to the same state, so honest members always build the same report hash.
 
 1. **Snapshot.** Take `refSlot` from the finalized chain only, since an `Exited` status cannot be undone.
    Submit within 900 slots (5.3). "State at `refSlot`" means the beacon state and the execution state of
-   the block at `refSlot`, or of the last block before it if the slot is empty.
+   the block at `refSlot`, or of the last block before it if the slot is empty. A beacon node that is asked
+   for the state of an empty slot returns a later one, with the epoch processing in between already done:
+   ask for the state at that block's own slot instead. "The epoch" in these rules is the epoch of that state.
 2. **A slashed validator is reported as exited at once.** List every pool validator with
    `slashed == true` in the state at `refSlot` in `exitedValidatorIds`, if its pool status is `Staked` or
    `ExitRequested`. Do not wait for its balance.
@@ -637,8 +655,8 @@ same public rules to the same state, so honest members always build the same rep
      applied to the slashings known so far. 3, 4 096 (half of `EPOCHS_PER_SLASHINGS_VECTOR`) and 10^9 are
      `PROPORTIONAL_SLASHING_MULTIPLIER_BELLATRIX`, a preset value and `EFFECTIVE_BALANCE_INCREMENT`:
      check them against the chain's config, and check the formula at every fork.
-   - "The pool's validators" are those with its withdrawal credentials (5.3 snapshot rule 1), whatever
-     their pool status. After rule 2 a slashed one is already `Exited` in the pool.
+   - "The pool's validators" are those of 5.3 snapshot rule 1, whatever their pool status. After
+     rule 2 a slashed one is already `Exited` in the pool.
    - Every report calculates it again. More slashings on the network raise it, and the wait ends with the
      first value report whose state is past the penalty: `epoch + 4096 > withdrawable_epoch`.
    - **A continuation needs both slots clear.** It pays the price of its opening report. So
@@ -652,6 +670,37 @@ same public rules to the same state, so honest members always build the same rep
    |---|---|---|
    | 2 048 CMU | 1.5 CMU | 1 500 CMU |
    | 1 000 000 CMU | 0.003072 CMU | 3.072 CMU |
+
+5. **Every member finds the same `refSlot`.** Members do not talk to each other, so the slot follows from
+   on-chain state:
+
+   ```text
+   landed        = slot of the block that applied the last report (lastReportTimestamp)
+   value report  : base = max(lastValueRefSlot + 7200, landed + 1)
+                   before the first value report: base = lastRefSlot + 1
+   continuation  : base = max(lastValueRefSlot, landed) + 1
+   candidates    : base, base + 128, base + 256, ...
+   ```
+
+   - Members vote on the oldest candidate that is final and can still land within the 900 slots of 5.3,
+     then on the next one, until a report lands. So a slot where the votes were split, and a time without
+     reports, need no rule of their own.
+   - `lastValueRefSlot` is the `refSlot` of the last value report, applied or held (5.3). A candidate for a
+     continuation stays below `lastValueRefSlot` + 7 200.
+   - The snapshot is always later than the block that applied the last report, so the pool's state in it
+     already includes that report.
+6. **Every member builds the same lists.**
+   - Each validator gets at most one outcome. A slashed one follows rule 2.
+   - **Confirmed** looks at the credentials only. A key that is already exiting or slashed is confirmed too.
+   - **Exited** without a slashing: `withdrawable_epoch <= epoch`, with the epoch of the snapshot's state
+     (rule 1), and the balance in that state is 0.
+   - **Dropped** means the beacon chain has no exit for the validator: `exit_epoch` is `FAR_FUTURE_EPOCH`. An
+     exit that waits in the queue has an `exit_epoch`, so it is not dropped, although the validator is
+     still active. Also `updatedAt + EXIT_REQUEST_TIMEOUT <= timestamp` of the snapshot's execution block,
+     with the validator's `updatedAt` in the pool at that block.
+   - With more than 300 ids, a report takes the lowest 300 ids, counted over the four lists together.
+   - A continuation lists the ids that belong in the same list both at the opening report's `refSlot` and at
+     its own. Ids that became due later wait for the next value report.
 
 What rule 4 costs, and what it leaves open:
 
@@ -1183,6 +1232,9 @@ Mitigations for the chosen option:
 At risk: user CMU (buffer, beacon chain, tickets), the share price, and whether withdrawals
 keep working.
 
+While the maintainers run every oracle member (5.4), the oracle quorum, the guardian and the owner in this
+table are the same party.
+
 | Actor | Attack | Impact | Mitigation | Residual |
 |---|---|---|---|---|
 | Anyone | First-depositor or donation inflation (4.1) | Steal part of the next deposit | No instant recognition, rise bound, dead shares, virtual shares, `minDeposit` | None known |
@@ -1291,7 +1343,7 @@ Decided by the maintainers on **2026-12-06**.
 |---|---|---|---|
 | D1 | Minimum deposit | 1 CMU (parameter `MIN_DEPOSIT`) | Dust and rounding; a lower value costs nothing on-chain |
 | D2 | Commission cap, timelock and default | Cap 2000 bps (immutable per pool); increase timelock 7 days (devnet 1 h); default commission 1000 bps (10 %) | Cap bounds operator greed; timelock lets users exit first |
-| D3 | Oracle model | v1: 3-of-5 committee independent of the operators, plus bounds; devnet: one EOA. v1.1 adds EIP-4788 credential proofs | Main trust assumption of the pool (section 5.4). Residual risk: a silent oracle stalls finalization |
+| D3 | Oracle model | v1: 3-of-5 committee independent of the operators, plus bounds; devnet: one EOA. **Interim (2026-12-25):** the maintainers run every member, 2-of-3 until five servers exist, then 3-of-5; independent members come later (5.4). v1.1 adds EIP-4788 credential proofs | Main trust assumption of the pool (section 5.4). Residual risk: a silent oracle stalls finalization |
 | D4 | Upgradeability and governance | BeaconProxy + UpgradeableBeacon; owner = StakingTimelock (a TimelockController) with a delay of at least 7 days; proposer and executor = 2-of-3 maintainers multisig; guardian = canceller, replaceable without its consent (12.3) | Credentials bind the address forever (section 12.3) |
 | D5 | Credentials | 0x02, staking 32 CMU per validator | Partial withdrawals and compounding vs automatic skims (section 8) |
 | D6 | Transferable shares | No, in v1 | Transferable = ERC-20 liquid staking token: DeFi use, but cost basis and history get harder and secondary markets amplify oracle errors. Adding it later changes the ABI (`IERC20`) and must carry cost basis and the 7-day window along (6.1) |
@@ -1305,7 +1357,7 @@ Decided by the maintainers on **2026-12-06**.
 | D14 | High-water mark for commission | Yes | Operator does not earn commission on recovering its own losses |
 | D15 | Proofs against beacon roots (EIP-4788) | v1: oracle plus bounds. v1.1: credential and slashed/exit proofs. Optimistic balance challenges are decided after v1 | Section 5.7: less trust, against gas, fork maintenance and prover infrastructure |
 | D16 | Fee reimbursement for forced exits | None: the caller pays from `msg.value` | A reimbursement would open a drain path on the pool |
-| D17 | Who confirms a held report | The guardian (2-of-3 maintainers multisig), together with the oracle quorum that submitted it. The timelocked owner can also confirm after its delay. A held loss also applies after a confirming report | A real loss does not freeze finalization for the timelock delay; a fake one needs the oracle quorum and the guardian to collude |
+| D17 | Who confirms a held report | The guardian (2-of-3 maintainers multisig), together with the oracle quorum that submitted it. The timelocked owner can also confirm after its delay. A held loss also applies after a confirming report | A real loss does not freeze finalization for the timelock delay; a fake one needs the oracle quorum and the guardian to collude (for now both are the maintainers, 5.4) |
 
 ## 16. Compiler and EVM version
 
