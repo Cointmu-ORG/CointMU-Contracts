@@ -87,7 +87,7 @@ changed) and a new implementation linked to them, then points the beacon at it; 
 | Role | Who (decided) | Can | Cannot |
 |---|---|---|---|
 | Owner | `StakingTimelock`, delay ≥ 7 days; proposer and executor = 2-of-3 maintainers multisig (D4) | Set parameters and roles, unpause, cancel a commission increase, set the commission recipient, request exits, confirm or reject a held report, create and seed pools, upgrade (via the beacon), set the splitter's ratio and treasury | Act without the timelock delay |
-| Guardian | 2-of-3 maintainers multisig, no timelock (D4, D17) | `pauseDeposits`, `pauseReports`; confirm or reject a held report (5.5, D17); cancel queued timelock operations (canceller role) | Unpause, pause for more than 14 days at a time, block its own replacement, move funds, change parameters |
+| Guardian | 2-of-3 maintainers multisig, no timelock (D4, D17) | `pauseDeposits`, `pauseReports`; confirm or reject a held report (5.5, D17); cancel queued timelock operations (canceller role) | Unpause, pause for more than 14 days at a time, block its own replacement, give up the canceller role by itself, move funds, change parameters |
 | Operator | One per pool, chosen at creation | Add or remove keys, pre-deposit, stake, request exits and partial withdrawals, propose commission | Move CMU anywhere but the deposit contract; raise commission without the timelock or above the cap |
 | Oracle | 3-of-5 committee contract, members independent of the operators (devnet: one EOA), D3. For now the maintainers run every member (5.4) | `submitReport` within bounds | Move CMU; skip the bounds |
 | Commission recipient | The commission splitter (D9, section 9.1) | Receives commission as shares, attributes them per report to the operator and treasury of that moment, redeems each payee's shares through the queue like any user | Anything else |
@@ -1341,6 +1341,10 @@ Mitigations for the chosen option:
   in the listed pools. It must run within 14 days of becoming ready, and only while `old` still
   holds the canceller role. So an old proposal cannot undo a later one, unless `old` became guardian
   again within that time: withdraw the old proposal first.
+- The canceller role cannot be renounced (`CancellerCannotRenounce`). Otherwise the guardian could leave
+  the role just before its replacement, which would then revert, and keep its powers in the pools for
+  another delay. The role ends only through `replaceGuardian` or a timelock operation that calls
+  `revokeRole`. Other roles can still be renounced; the deployer gives up its admin role this way.
 - No contract keeps a default guardian: `createPool` takes one per pool. After a replacement, pools
   not in the list need a normal `setRole` operation, and a `createPool` operation scheduled before it
   still names the old guardian: cancel it and schedule it again.
@@ -1405,7 +1409,7 @@ table are the same party.
 | Oracle quorum | Stop reporting | No finalization; withdrawals stall | Owner replaces the oracle (timelock) | Stall for the timelock delay (D3) |
 | Guardian | Confirm a fake held report together with a compromised oracle | Step change in price | Needs both to collude; owner replaces both | Collusion (D17) |
 | Guardian | Reject every report of a real loss | Withdrawals wait | Deposits stay closed and nothing finalizes at the old price; the loss applies after 10 days of reports, or 42 counted days at the latest (5.5) | Withdrawals wait at most that long |
-| Guardian | Pause deposits or reports, and cancel every timelock operation | Liveness only | The pause ends after 14 days, with a 14-day cooldown (12.1); the guardian cannot block its replacement, which ends the pause (12.3); withdrawal requests, claims and exits are never paused | Finalization stalls for up to 7 days after governance reacts, 14 at most, and the guardian can repeat it after the cooldown until it is replaced |
+| Guardian | Pause deposits or reports, and cancel every timelock operation | Liveness only | The pause ends after 14 days, with a 14-day cooldown (12.1); the guardian cannot block its replacement, not even by renouncing its role, and the replacement ends the pause (12.3); withdrawal requests, claims and exits are never paused | Finalization stalls for up to 7 days after governance reacts, 14 at most, and the guardian can repeat it after the cooldown until it is replaced |
 | Proposer Safe | Replace the guardian, then schedule a malicious operation | Total loss | Each step waits 7 days, both are public (12.3) | Users have 14 days to leave |
 | Owner / timelock | Malicious upgrade or parameter change | Total loss | Delay of at least the worst-case withdrawal time, guardian cancels, public announcement (12.3) | Users who cannot exit within the delay |
 | Owner / timelock | Change the splitter's ratio or treasury | Moves commission between operator and treasury; user CMU is not affected | Timelock delay; applies only to commission minted after the change, never to commission already earned (9.1) | None for users. A treasury replaced after a key leak keeps the shares attributed to it, so the treasury should be a multisig |
