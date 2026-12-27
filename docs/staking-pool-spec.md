@@ -257,7 +257,7 @@ Value moves between the terms without changing the total:
 | `clProcessedDepositsGwei` | Cumulative pool deposits the beacon chain has processed by `refSlot` |
 | `elReceivedWei` | The pool's `unaccounted` balance **at the execution block of `refSlot`** |
 | `confirmedValidatorIds` | Pre-deposited keys whose beacon credentials equal `withdrawalCredentials()` |
-| `invalidValidatorIds` | Pre-deposited keys with foreign credentials or an invalid deposit |
+| `invalidValidatorIds` | Pre-deposited keys with foreign credentials or an invalid deposit. Also `Confirmed` ones that an earlier report listed by mistake |
 | `exitedValidatorIds` | Validators whose exit is complete and whose balance has been swept (exact test: 5.8 rule 6), and slashed validators at once (5.8 rule 2) |
 | `droppedExitValidatorIds` | `ExitRequested` validators still active `EXIT_REQUEST_TIMEOUT` after the request: the beacon chain dropped it (7.1). Also `Exited` ones that have not exited: an earlier report listed them by mistake |
 | `finalizeUpToRequestId` | Finalize tickets up to this id, liquidity permitting, at most 30 per report; 0 = none. How the oracle chooses it: 5.8 rules 3 and 4 |
@@ -464,9 +464,9 @@ changes:
 | Check | Rule |
 |---|---|
 | `refSlot` | `> lastRefSlot`, after the slot of the block that applied the last report, `<= current slot` and at most `MAX_REPORT_AGE_SLOTS` = 900 slots old (computed from the immutable genesis time and slot length). The age limit applies to `submitReport` only: a held report can be confirmed at any age |
-| `clProcessedDepositsGwei` | Between the previous value and `totalDepositedGwei` |
+| `clProcessedDepositsGwei` | `<= totalDepositedGwei`. It can be lower than before, to correct a report that counted deposits too early; the value bounds cover what that changes |
 | `elReceivedWei` | `<= address(this).balance - accountedBalance` now |
-| Validator ids | Confirmed or invalid: from `Predeposited`. Exited: only from `Staked` or `ExitRequested` (slashed validators exit without a request). Dropped exit: from `ExitRequested`, or from `Exited` to undo a wrong listing, and only `EXIT_REQUEST_TIMEOUT` after that status was set. Confirmed also takes an `Invalid` key that has a pre-deposit, to undo a wrong listing; a removed key never |
+| Validator ids | Confirmed or invalid: from `Predeposited`. Invalid also takes a `Confirmed` key that is not staked yet, to undo a wrong listing. Exited: only from `Staked` or `ExitRequested` (slashed validators exit without a request). Dropped exit: from `ExitRequested`, or from `Exited` to undo a wrong listing, and only `EXIT_REQUEST_TIMEOUT` after that status was set. Confirmed also takes an `Invalid` key that has a pre-deposit, to undo a wrong listing; a removed key never |
 
 **Value bounds** compare `rewards = post - pre` with the pool's value before the report:
 
@@ -780,7 +780,10 @@ takes user deposits.** Every member applies the same public rules to the same st
      with the validator's `updatedAt` in the pool at that block.
    - **Undo.** A validator whose pool status is `Exited` although it is not slashed and its `exit_epoch` is
      `FAR_FUTURE_EPOCH` is listed as dropped, with the same timeout. An `Invalid` key with a pre-deposit
-     whose beacon validator has the pool's credentials is listed as confirmed.
+     whose beacon validator has the pool's credentials is listed as confirmed. A `Confirmed` key whose beacon
+     validator has other credentials is listed as invalid. If the operator stakes that key before the report lands,
+     the report reverts, and the members make a new one at a later `refSlot`. `clProcessedDepositsGwei` follows the beacon state too, also
+     when it is lower than in the last report.
    - With more than 300 ids, a report takes the lowest 300 ids, counted over the four lists together.
    - A continuation lists the ids that belong in the same list both at the opening report's `refSlot` and at
      its own. Ids that became due later wait for the next value report.
@@ -1233,6 +1236,7 @@ stateDiagram-v2
     ExitRequested --> Exited: report (balance swept, or slashed)
     Exited --> Staked: report undoes a wrong listing
     Invalid --> Confirmed: report undoes a wrong listing (keys with a pre-deposit)
+    Confirmed --> Invalid: report undoes a wrong listing
     Exited --> Invalid: removeValidators, 60 days later
     Exited --> [*]
     Invalid --> Registered: addValidators reuses the id (removed keys only)

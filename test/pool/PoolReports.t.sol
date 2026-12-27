@@ -75,19 +75,26 @@ contract PoolReportsTest is PoolFixture {
     function test_submitReport_revertsOnProcessedDepositsOutOfRange() public {
         pool.exposed_setDepositedGwei(64e9, 32e9);
         IStakingPool.OracleReport memory r = _reportAfter(1 hours);
-        r.clProcessedDepositsGwei = 31e9;
-        vm.prank(oracle);
-        vm.expectRevert(
-            abi.encodeWithSelector(IStakingPool.ReportOutOfBounds.selector, keccak256("PROCESSED_DEPOSITS"), 31e9, 64e9)
-        );
-        pool.submitReport(r);
-
         r.clProcessedDepositsGwei = 65e9;
         vm.prank(oracle);
         vm.expectRevert(
             abi.encodeWithSelector(IStakingPool.ReportOutOfBounds.selector, keccak256("PROCESSED_DEPOSITS"), 65e9, 64e9)
         );
         pool.submitReport(r);
+    }
+
+    /// @dev An earlier report counted deposits as processed that still waited in the queue.
+    function test_submitReport_correctsProcessedDepositsCountedTooEarly() public {
+        _deposit(alice, 99 ether);
+        pool.exposed_moveBufferToCl(50 ether);
+        pool.exposed_setDepositedGwei(64e9, 64e9);
+        uint256 value = pool.totalAssets();
+        IStakingPool.OracleReport memory r = _reportAfter(1 days);
+        r.clBalanceGwei -= 32e9;
+        r.clProcessedDepositsGwei = 32e9;
+        _submit(r);
+        assertEq(pool.totalAssets(), value);
+        assertFalse(pool.poolSummary().isReportHeld);
     }
 
     function test_submitReport_revertsWhenElAboveUnaccounted() public {

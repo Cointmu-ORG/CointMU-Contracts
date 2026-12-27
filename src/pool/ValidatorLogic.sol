@@ -97,10 +97,7 @@ library ValidatorLogic {
             l, r.confirmedValidatorIds, IStakingPool.ValidatorStatus.Predeposited, IStakingPool.ValidatorStatus.Invalid
         );
         _checkList(
-            l,
-            r.invalidValidatorIds,
-            IStakingPool.ValidatorStatus.Predeposited,
-            IStakingPool.ValidatorStatus.Predeposited
+            l, r.invalidValidatorIds, IStakingPool.ValidatorStatus.Predeposited, IStakingPool.ValidatorStatus.Confirmed
         );
         _checkList(
             l, r.exitedValidatorIds, IStakingPool.ValidatorStatus.Staked, IStakingPool.ValidatorStatus.ExitRequested

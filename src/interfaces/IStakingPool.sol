@@ -160,7 +160,8 @@ interface IStakingPool {
         /// together hold at most 300 ids (ReportOutOfBounds "VALIDATOR_COUNT"); a larger batch
         /// is split into a value report and continuations (spec 5.3).
         uint256[] confirmedValidatorIds;
-        /// Predeposited validators with foreign credentials or an invalid deposit.
+        /// Predeposited validators with foreign credentials or an invalid deposit. Also Confirmed ones
+        /// that an earlier report listed by mistake.
         uint256[] invalidValidatorIds;
         /// Validators that are fully withdrawn (balance swept to the pool), and slashed ones as soon
         /// as the slashing is seen: their balance still counts in clBalanceGwei (spec 5.8).
