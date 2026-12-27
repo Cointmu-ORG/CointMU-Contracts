@@ -2,6 +2,7 @@
 pragma solidity 0.8.39;
 
 import {IStakingPool} from "../../src/interfaces/IStakingPool.sol";
+import {PoolDefaults} from "../../src/pool/StakingPoolStorage.sol";
 import {PoolFixture} from "../utils/PoolFixture.sol";
 
 /// @dev Spec 6.1: within 7 days of the account's last deposit, a withdrawal request is worth at
@@ -77,14 +78,44 @@ contract EarlyExitTest is PoolFixture {
         assertApproxEqAbs(_requestValue(alice, pool.sharesOf(alice)), value + 1 ether, 2, "nothing is lost by waiting");
     }
 
+    /// @dev A report with `gainGwei` one day later, under a rise bound of 5.48 % a day.
+    function _reportGain(uint64 gainGwei) internal {
+        PoolDefaults memory d = _defaults();
+        d.maxRewardAprBps = 200_000;
+        pool.exposed_setParams(d);
+        pool.exposed_setCommissionBps(0);
+        IStakingPool.OracleReport memory r = _reportAfter(1 days);
+        r.clBalanceGwei += gainGwei;
+        _submit(r);
+        assertEq(pool.poolSummary().unrecognisedAssets, 0);
+    }
+
     function test_forfeitedRewards_goToTheOtherHolders() public {
         uint256 shares = _deposit(bob, 100 ether);
-        _gain(20e9);
+        _reportGain(5e9);
         uint256 before = pool.convertToAssets(pool.sharesOf(alice));
         vm.prank(bob);
         uint256 id = pool.requestWithdraw(shares);
+        uint256 afterwards = pool.convertToAssets(pool.sharesOf(alice));
+        assertGt(afterwards, before + 2.4 ether, "at the request already");
         pool.exposed_finalizeUpTo(id);
-        assertGt(pool.convertToAssets(pool.sharesOf(alice)), before + 9 ether);
+        assertApproxEqAbs(pool.convertToAssets(pool.sharesOf(alice)), afterwards, 1, "finalization moves nothing");
+    }
+
+    /// @dev However large the deposit that leaves again, the price stays within one report's bound.
+    function test_forfeitedRewards_aboveTheLimitWait() public {
+        _submit(_reportAfter(1 days)); // so the next report covers one day
+        uint256 price = pool.convertToAssets(1e30);
+        uint256 shares = _deposit(bob, 900 ether);
+        _reportGain(50e9); // 5 % for all
+        vm.prank(bob);
+        uint256 id = pool.requestWithdraw(shares); // gives up 45 CMU, 45 % of what the others have
+        pool.exposed_finalizeUpTo(id);
+        uint256 limit = price * (365 + 20) / 365;
+        assertApproxEqRel(pool.convertToAssets(1e30), limit, 1e9);
+        assertLe(pool.convertToAssets(1e30), limit + 1);
+        assertGt(pool.poolSummary().unrecognisedAssets, 44 ether, "the rest waits for later reports");
+        assertEq(pool.getWithdrawalRequest(id).assets, 900 ether);
     }
 
     function test_positionOf_showsWhenTheFullValueIsPaid() public {

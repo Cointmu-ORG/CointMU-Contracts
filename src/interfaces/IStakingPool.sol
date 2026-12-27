@@ -124,7 +124,8 @@ interface IStakingPool {
         bool reportsPaused;
         /// True while a report that broke a sanity bound waits (deposits and finalization stop).
         bool isReportHeld;
-        /// Value above the rise bound at the last report, in wei. Not part of totalAssets.
+        /// Value above the rise bound at the last report, or above the price limit since, in wei.
+        /// Not part of totalAssets.
         uint256 unrecognisedAssets;
         /// True from the first held loss until a value report applies, also after a rejection.
         /// Deposits revert and no request finalizes meanwhile.
@@ -369,6 +370,9 @@ interface IStakingPool {
     ///         flight (32 CMU each). The beacon chain ignores a full exit while a partial is
     ///         pending, so partials would hold exits back. `shortfall` is the uncovered amount.
     error WithdrawalQueueUncovered(uint256 shortfall);
+    /// @notice `deposit` while the pool cannot pay every pending ticket its `maxAssets`: a loss after
+    ///         the requests. Open again when those tickets are finalized or rewards made up for it.
+    error TicketsNotCovered();
     /// @notice A pagination limit above the maximum page size.
     error PageLimitTooLarge(uint256 limit, uint256 max);
     /// @notice `setParameter` or `setRole` got a name it does not know.
@@ -553,7 +557,8 @@ interface IStakingPool {
     /// @notice Free shares of `account` (excluding escrowed shares).
     function sharesOf(address account) external view returns (uint256);
 
-    /// @notice Value of `shares` at the current share price, in wei (rounded down).
+    /// @notice Value of `shares` at the current share price, in wei (rounded down). While tickets
+    ///         are pending, the price counts what they gave up for the free shares (spec 4.2).
     function convertToAssets(uint256 shares) external view returns (uint256);
 
     /// @notice Shares that `assets` buys at the current share price (rounded down).

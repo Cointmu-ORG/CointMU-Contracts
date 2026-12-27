@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.39;
 
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
 import {ICommissionSplitter} from "../interfaces/ICommissionSplitter.sol";
 import {IStakingPool} from "../interfaces/IStakingPool.sol";
@@ -8,6 +9,7 @@ import {PoolConstants} from "./PoolConstants.sol";
 import {PoolWithdrawals} from "./PoolWithdrawals.sol";
 import {ReportChecks} from "./ReportChecks.sol";
 import {ReportMath} from "./ReportMath.sol";
+import {SharePrice} from "./SharePrice.sol";
 
 /// @title PoolReports
 /// @notice Oracle reports (spec 5): structural checks, rise and loss bounds, held reports,
@@ -44,7 +46,12 @@ abstract contract PoolReports is PoolWithdrawals {
 
         emit HeldReportConfirmed(report.refSlot, msg.sender);
         _layout().lossSeriesRefSlot = 0;
-        _applyReport(report, _assess(report));
+        ReportChecks.Assessment memory a = _assess(report);
+        // Early leavers can give up more than the loss during the hold. That is a rise, and it waits
+        // for the next value report, which bounds it.
+        if (a.rewards > 0) (a.unrecognised, a.post, a.rewards) = (uint256(a.rewards), a.pre, 0);
+        _layout().chargedUnrecognised = Math.min(_layout().chargedUnrecognised, a.unrecognised);
+        _applyReport(report, a);
     }
 
     /// @inheritdoc IStakingPool
@@ -136,16 +143,16 @@ abstract contract PoolReports is PoolWithdrawals {
         }
     }
 
-    /// @dev Mints commission shares for rewards above the high-water mark. _applyReport raises the
+    /// @dev Mints commission shares for earned rewards above the high-water mark. _applyReport raises the
     ///      mark and calls the splitter hook afterwards.
     function _chargeCommission(ReportChecks.Assessment memory a) internal returns (uint256 shares) {
         Layout storage l = _layout();
-        if (a.rewards > 0) {
-            uint256 sharesPlusVirtual = l.totalShares + PoolConstants.VIRTUAL_SHARES;
-            uint256 commission = ReportMath.commissionAssets(
-                a.post, uint256(a.rewards), l.highWaterMark, sharesPlusVirtual, l.commissionBps
-            );
-            if (commission > 0) shares = ReportMath.commissionShares(commission, a.post, sharesPlusVirtual);
+        if (a.earned > 0) {
+            // Measured and minted at the price of free shares: `quote` counts 1 wei on top.
+            (uint256 priceAssets, uint256 priceShares) = SharePrice.quote(SharePrice.load(l));
+            uint256 commission =
+                ReportMath.commissionAssets(priceAssets - 1, a.earned, l.highWaterMark, priceShares, l.commissionBps);
+            if (commission > 0) shares = ReportMath.commissionShares(commission, priceAssets - 1, priceShares);
         }
         if (shares > 0) _mint(l.commissionRecipient, shares);
     }

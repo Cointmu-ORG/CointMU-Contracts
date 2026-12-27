@@ -153,7 +153,7 @@ one transaction.
 | # | Defence | Effect |
 |---|---|---|
 | 1 | **No instant recognition.** `totalAssets` never reads `address(this).balance`. Unaccounted CMU enters only through an oracle report (`elReceivedWei`, section 5) | A donation cannot change the price inside the attacker's transaction, or at all before the next report |
-| 2 | **Rise bound.** A report recognises at most `MAX_REWARD_APR_BPS` of growth, prorated by time (5.5). The rest, from EL income or CL growth, waits for later reports | A donation is spread over many frames as ordinary rewards for every holder, so there is no step to exploit |
+| 2 | **Rise bound.** A report recognises at most `MAX_REWARD_APR_BPS` of growth, prorated by time (5.5). The rest, from EL income or CL growth, waits for later reports | A donation is spread over many frames as ordinary rewards for every holder, so the step in one frame is at most the bound |
 | 3 | **Dead shares.** `createPool` is `payable` and seeds the pool with `seedAssets()` (D13: 1 CMU) in the same transaction that deploys it. The seed's shares go to an unspendable address (`deadShares()`) | The pool is never empty, so there is no "first depositor". Moving the price needs a donation many times the seed, and the dead shares absorb their part of it |
 | 4 | **Virtual shares.** Share math uses `totalShares + virtualShares()` and `totalAssets + 1`, the OpenZeppelin ERC-4626 offset (D13: `virtualShares() = 10**3`) | Defence in depth if the seed is ever bypassed, for example by a bug; bounds rounding loss |
 | 5 | **`minDeposit` and `ZeroShares`** (D1: 1 CMU) | No dust deposits, and no deposit can round to 0 shares |
@@ -170,15 +170,40 @@ remaining holders:
 
 | Operation | Formula | Rounding |
 |---|---|---|
-| `deposit` → shares | `assets × (S + V) / (A + 1)` | down; `ZeroShares` if 0 |
-| `requestWithdraw` → `maxAssets` | `shares × (A + 1) / (S + V)` | down; `ZeroAmount` if 0; `WithdrawalTooSmall` below 0.1 CMU (6.1) |
-| Finalization → ticket `assets` | `min(maxAssets, shares × (A + 1) / (S + V))` | down |
-| Commission → shares | `commissionAssets × (S + V) / (A + 1 − commissionAssets)` | down (holders over the recipient) |
+| `deposit` → shares | `assets / price` | down; `ZeroShares` if 0 |
+| `requestWithdraw` → `maxAssets` | `shares × price` | down; `ZeroAmount` if 0; `WithdrawalTooSmall` below 0.1 CMU (6.1) |
+| Finalization → ticket `assets` | `min(maxAssets, shares × price)` | down |
+| Commission → shares | `commissionAssets / price`, with the price after the commission is taken off | down (holders over the recipient) |
 | Cost basis on `requestWithdraw` | remove `costBasis × shares / freeShares` | down. It caps an early withdrawal (6.1) |
 | CL gwei → wei | `× 1e9` | exact |
 
-`S` is `totalShares`, `A` is `totalAssets`, `V` is `virtualShares()`. `convertToShares` and
-`convertToAssets` round down too. A user loses at most one share's worth of wei per operation,
+`S` is `totalShares`, `A` is `totalAssets`, `V` is `virtualShares()`, `P` is `pendingWithdrawalAssets` and `E`
+is the shares of all pending tickets. The price is the higher of two:
+
+```
+price = max( (A + 1) / (S + V),  (A + 1 - P) / (S + V - E) )
+```
+
+A ticket never gets more than its `maxAssets`. What the pool holds for it above that belongs to the free
+shares, and the second fraction counts it for them at once, not only when the ticket is finalized. So a
+deposit pays for rewards that pending tickets gave up, and finalizing a ticket does not move the price. The second
+fraction counts every ticket in full, so the price never promises more than the pool has. After a loss
+that tickets share, the first fraction is the higher one.
+
+**Deposits wait while tickets share a loss.** The first fraction treats all tickets alike, but older ones can
+have a lower `maxAssets` per share and bear less of the loss. The price is then below what the other shares are worth,
+and a deposit would take the difference. So `deposit` reverts `TicketsNotCovered` while the price is below the highest `maxAssets` per
+share of the pending tickets, until the reports finalize those tickets or rewards make up for the loss.
+
+**Commission** is measured, minted and compared with the high-water mark at this same price. It is charged on at
+most what the validators can earn since the last value report: the rise bound (5.5) of
+the stake, which is `(staked + exiting validators) × 32 CMU`, or `totalAssets` less the buffer if that is more, since
+0x02 validators compound. So a large deposit that stays for one report, or a gift, does not raise it while the reports are honest. A rise that a
+lying quorum makes up counts as stake in its next report, so a large deposit then raises the commission too (12.5).
+Value that was in the price once and that an early leaver gave back (5.5) pays no second commission when it is
+recognised again: `chargedUnrecognised` counts it.
+
+`convertToShares` and `convertToAssets` use the same price and round down too. A user loses at most one share's worth of wei per operation,
 and the pool can never pay out more than it holds.
 
 ## 5. Accounting: totalAssets and the oracle
@@ -205,7 +230,7 @@ report recognises `elReceivedWei`, and down on beacon deposits and claims.
 | `reservedAssets` | on-chain | CMU set aside for finalized, unclaimed tickets. **Not** in totalAssets |
 | `clBalance` | last report | Sum of pool validator balances at `refSlot`, gwei × 1e9 |
 | `inFlight` | on-chain + report | `(totalDepositedGwei - clProcessedDepositsGwei) * 1e9`: sent to the deposit contract, not yet seen by the beacon chain |
-| `unrecognisedAssets` | last report | Value above the rise bound (5.5), kept out of the price. It is ordinary CMU otherwise: it can be staked or pay withdrawals |
+| `unrecognisedAssets` | last report, or an early leaver since | Value above the rise bound or the price limit (5.5), kept out of the price. It is ordinary CMU otherwise: it can be staked or pay withdrawals |
 
 ```
 totalAssets = bufferedAssets + clBalance + inFlight - unrecognisedAssets
@@ -445,7 +470,7 @@ changes:
 
 | Bound | Formula | Value (D13, to revisit after the rehearsal) |
 |---|---|---|
-| Maximum rise | `pre × MAX_REWARD_APR_BPS × min(Δt, MAX_REPORT_GAP) / (10 000 × 365 days)` | 1500 bps a year (15 %); devnet 106 000 bps (1 060 %), see below. At most 200 000. `MAX_REPORT_GAP` 7 days, so a long silence cannot unlock a big jump |
+| Maximum rise | `base × MAX_REWARD_APR_BPS × min(Δt, MAX_REPORT_GAP) / (10 000 × 365 days)`. `base` is `pre` while no ticket is pending, else see below | 1500 bps a year (15 %); devnet 106 000 bps (1 060 %), see below. At most 200 000. `MAX_REPORT_GAP` 7 days, so a long silence cannot unlock a big jump |
 | Maximum drop | `pre × MAX_LOSS_BPS / 10 000`, per report | 500 bps (5 %) |
 
 On a large network staking yields a few percent a year, so 15 % leaves room for fee and MEV spikes.
@@ -470,6 +495,20 @@ maxRewardAprBps           = 1.5 × full rewards
 is set it refuses a bound outside 1 to 2 times the full rewards. There is no deploy script for
 chain 1912 yet; one must go through `DeployStaking`. Measure real rewards before the deployment and
 again as the stake grows.
+
+**The bound while tickets are pending.** Tickets are capped, so a rise goes to the free shares. `base` is the
+value of the free shares plus the tickets that wait for validators:
+`min(pre, free value + min(P, stake))`, with the stake of 4.2. Stake that waits for its exit
+still earns, so an honest report loses nothing. CMU that only waits in the buffer to be paid out earns
+nothing, so a ticket counts at most as much as the stake: otherwise one large ticket could lift the price of the others many times the bound. The stake can back the free
+shares and the tickets at once, so while tickets wait `base` can be up to twice what earns, never more.
+
+**Price limit.** Each applied value report also stores the highest price until the next one: the price before it plus
+its maximum rise. A holder who leaves within 7 days of a deposit gives up rewards (6.1), and these
+lift the price of the others. Above the limit they become `unrecognisedAssets` and wait for later reports.
+Each request also raises the limit to the price before the report plus what the stake could earn until then, spread
+over the shares that stay. So a large deposit that leaves soon does not hold back the rewards of the others. A confirmed held
+report never raises the price: if leavers gave up more than the loss during the hold, the rest waits for the next value report.
 
 **Monitoring.** Watch `unrecognisedAssets` in `ReportApplied` in both directions. A rise is a
 top-up, a false report, or a bound that is too low. A fall is either normal recognition or a loss,

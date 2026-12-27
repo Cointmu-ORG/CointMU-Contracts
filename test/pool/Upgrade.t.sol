@@ -430,20 +430,30 @@ contract UpgradeTest is SystemContracts {
         assertEq(s.stakedValidators, 1, "one staked validator in the history");
         assertEq(_word(35), 1, "freeValidatorIds.length");
         assertEq(_at(keccak256(abi.encode(uint256(STORAGE_SLOT) + 35))), 1, "freeValidatorIds[0]");
+        // Price of free shares.
+        assertEq(_word(36), second.shares, "totalEscrowedShares");
+        assertGt(_word(37), 0, "priceLimit");
+        assertGt(_word(38), 0, "priceLimitBase");
+        assertGt(_word(39), 0, "priceLimitRise");
+        assertGt(_word(40), 0, "chargedUnrecognised");
+        assertLe(_word(40), s.unrecognisedAssets, "chargedUnrecognised is a part of unrecognisedAssets");
+        assertGt(_word(41), 0, "highTicketPrice");
+        assertEq(_word(42), 2, "highTicketId");
+        assertEq(_word(43), 0, "nextHighTicketPrice");
         // Parameters, last on purpose.
         assertEq(
-            _word(36),
+            _word(44),
             uint256(d.commissionTimelock) | (uint256(d.forcedExitDelay) << 64) | (uint256(d.bufferTargetBps) << 128)
                 | (uint256(d.vettedKeyLimit) << 144) | (uint256(d.maxRewardAprBps) << 176)
                 | (uint256(d.maxLossBps) << 208),
             "params word 0"
         );
         assertEq(
-            _word(37),
+            _word(45),
             uint256(d.maxReportGap) | (uint256(d.lossConfirmSlots) << 64) | (uint256(d.minExitAge) << 128)
                 | (uint256(d.exitRequestTimeout) << 192),
             "params word 1"
         );
-        assertEq(_word(38), 0, "nothing after params");
+        assertEq(_word(46), 0, "nothing after params");
     }
 }

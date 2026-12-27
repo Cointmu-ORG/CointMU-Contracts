@@ -113,6 +113,7 @@ contract PoolReportsTest is PoolFixture {
         vm.deal(address(pool), 100 ether);
         pool.exposed_setAccountedBalance(100 ether);
         pool.exposed_setClBalanceGwei(320e9);
+        pool.exposed_setStakedValidators(10);
         pool.exposed_setHighWaterMark(pool.exposed_sharePriceCeil());
         assertEq(pool.totalAssets(), 420 ether);
 
@@ -182,7 +183,7 @@ contract PoolReportsTest is PoolFixture {
         vm.prank(alice);
         uint256 ticket = pool.requestWithdraw(shares / 100);
         uint256 pre = pool.totalAssets();
-        uint256 limit = _maxRise(pre, 1 days);
+        uint256 limit = _maxRise(pre, 1 days); // the ticket waits for validators, so it counts
         pool.exposed_setCommissionBps(0);
 
         IStakingPool.OracleReport memory r = _reportAfter(1 days);
@@ -576,9 +577,9 @@ contract PoolReportsTest is PoolFixture {
         uint256 id = pool.requestWithdraw(half);
 
         IStakingPool.OracleReport memory r = _reportAfter(100 days);
-        r.clBalanceGwei = 40e9; // an exit pays 60 CMU into the pool, 4 of them rewards
-        r.elReceivedWei = 60 ether;
-        vm.deal(address(pool), address(pool).balance + 60 ether);
+        r.clBalanceGwei = 40e9; // an exit pays 58 CMU into the pool, 2 of them rewards
+        r.elReceivedWei = 58 ether;
+        vm.deal(address(pool), address(pool).balance + 58 ether);
         r.finalizeUpToRequestId = id;
         _submit(r);
         assertEq(pool.lastFinalizedRequestId(), id);

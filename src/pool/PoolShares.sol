@@ -7,6 +7,7 @@ import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
 import {IStakingPool} from "../interfaces/IStakingPool.sol";
 import {IStakingPoolRegistry} from "../interfaces/IStakingPoolRegistry.sol";
 import {PoolConstants} from "./PoolConstants.sol";
+import {SharePrice} from "./SharePrice.sol";
 import {CostBasis, PoolDefaults, StakingPoolStorage} from "./StakingPoolStorage.sol";
 
 /// @title PoolShares
@@ -19,6 +20,7 @@ abstract contract PoolShares is StakingPoolStorage, ReentrancyGuardTransient {
 
     /// @inheritdoc IStakingPool
     function deposit() external payable nonReentrant returns (uint256 shares) {
+        if (!SharePrice.coversTickets(_layout(), SharePrice.load(_layout()))) revert TicketsNotCovered();
         Layout storage l = _layout();
         if (_areDepositsPaused()) revert DepositsPaused();
         if (l.heldReportHash != bytes32(0)) revert ReportIsHeld(l.heldRefSlot);
@@ -105,6 +107,8 @@ abstract contract PoolShares is StakingPoolStorage, ReentrancyGuardTransient {
         l.deadShares = shares;
         l.accountedBalance = msg.value;
         l.highWaterMark = _sharePriceCeil();
+        l.priceLimitBase = SharePrice.priceCeil(SharePrice.load(l));
+        l.priceLimit = l.priceLimitBase;
         emit Deposited(PoolConstants.DEAD_SHARES_HOLDER, msg.value, shares);
     }
 
@@ -142,36 +146,24 @@ abstract contract PoolShares is StakingPoolStorage, ReentrancyGuardTransient {
         return l.accountedBalance - l.reservedAssets;
     }
 
-    /// @dev Sent to the deposit contract, not yet processed by the beacon chain, in wei.
-    function _inFlightAssets() internal view returns (uint256) {
-        Layout storage l = _layout();
-        return uint256(l.totalDepositedGwei - l.clProcessedDepositsGwei) * PoolConstants.WEI_PER_GWEI;
-    }
-
     function _totalAssets() internal view returns (uint256) {
-        Layout storage l = _layout();
-        return _bufferedAssets() + uint256(l.clBalanceGwei) * PoolConstants.WEI_PER_GWEI + _inFlightAssets()
-            - l.unrecognisedAssets;
+        return SharePrice.totalAssets(_layout());
     }
 
-    /// @dev assets × (S + V) / (A + 1), rounded down.
+    /// @dev assets / price, rounded down (SharePrice).
     function _toShares(uint256 assets) internal view returns (uint256) {
-        return Math.mulDiv(assets, _layout().totalShares + PoolConstants.VIRTUAL_SHARES, _totalAssets() + 1);
+        return SharePrice.toShares(SharePrice.load(_layout()), assets);
     }
 
-    /// @dev shares × (A + 1) / (S + V), rounded down.
+    /// @dev shares × price, rounded down (SharePrice).
     function _toAssets(uint256 shares) internal view returns (uint256) {
-        return Math.mulDiv(shares, _totalAssets() + 1, _layout().totalShares + PoolConstants.VIRTUAL_SHARES);
+        return SharePrice.toAssets(SharePrice.load(_layout()), shares);
     }
 
     /// @dev Wei per 1e18 shares, with the same offsets as the share math, rounded up. The
     ///      high-water mark uses it, so a price only counts as above the mark when it truly is.
     function _sharePriceCeil() internal view returns (uint256) {
-        return Math.mulDiv(
-            _totalAssets() + 1,
-            PoolConstants.PRICE_SCALE,
-            _layout().totalShares + PoolConstants.VIRTUAL_SHARES,
-            Math.Rounding.Ceil
-        );
+        (uint256 assets, uint256 shares) = SharePrice.quote(SharePrice.load(_layout()));
+        return Math.mulDiv(assets, PoolConstants.PRICE_SCALE, shares, Math.Rounding.Ceil);
     }
 }
