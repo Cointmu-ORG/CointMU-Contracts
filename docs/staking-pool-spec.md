@@ -804,12 +804,17 @@ Rules:
   slashing coming from leaving at the old price. The rewards a ticket gives up stay with the
   remaining holders.
 - **Leaving within 7 days pays at most the deposit.** Until 7 days after the account's last deposit
-  (`EARLY_EXIT_WINDOW`), `maxAssets` is also at most the cost basis of the requested shares. Losses
+  (`EARLY_EXIT_WINDOW`), `maxAssets` is also at most the cost basis of the requested shares, and at most what they were worth
+  when the window began plus the deposits since. The second limit matters for an account with a loss:
+  its cost basis is above the value of its shares, which would leave room for rewards. Losses
   still count. The rewards given up stay with the remaining holders. Without this rule a large deposit
   could take most of the rewards that were earned before it but recognised after it (5.5), and leave.
   - The window belongs to the account, not to each deposit: **a top-up restarts it for all of the
     account's shares**, older rewards included. Nothing is lost by waiting. The app must warn before a
-    top-up and before an early withdrawal (`positionOf().fullValueFrom`).
+    top-up and before an early withdrawal (`positionOf().fullValueFrom`, and `withdrawableAssets` for
+    what a request for all shares is worth now).
+  - A further deposit inside the window restarts its time, but not the limit: rewards since the window
+    began stay out until it ends.
   - Shares are not transferable (D6), so the window cannot be avoided by moving them. If that ever
     changes, cost basis and window must move with the shares.
   - Commission shares have no deposit behind them, so the splitter is never capped.
@@ -1346,7 +1351,7 @@ table are the same party.
 |---|---|---|
 | Pool list | `registry.getPools(offset, limit)`; filter `Delisted` | `PoolCreated`, `PoolStatusChanged` |
 | Pool detail | `pool.poolSummary()` (show a banner when `isReportHeld` or `isLossUnresolved`; deposits are closed in both cases); `pool.getValidators(offset, limit)` | `ReportApplied`: share price after each report = `totalAssets / totalShares`; APR from two reports' prices and timestamps. `unrecognisedAssets` (also in `poolSummary()`): show it apart, as value not yet in the share price. `ReportHeld`, `HeldReportConfirmed`, `HeldReportRejected` |
-| My position | `pool.positionOf(account)`: shares, value, cost basis, pending shares, claimable. Before `fullValueFrom` a withdrawal of everything pays `min(assets, costBasis)`: show that amount and the date | |
+| My position | `pool.positionOf(account)`: shares, value, cost basis, pending shares, claimable. Before `fullValueFrom` a withdrawal of everything pays `withdrawableAssets`: show that amount and the date | |
 | Estimated rewards | Earned so far = `assets - costBasis` (negative after losses); projected = `assets × APR` from `ReportApplied` | `ReportApplied` |
 | Pending withdrawals | `pool.withdrawalRequestIdsOf(account, offset, limit)`; `getWithdrawalRequest(id)`; `lastFinalizedRequestId()`; `lastFinalizedCumulativeMaxAssets()`; `forcedExitEligibleAt()`. For a "speed up" button: `forcedExitCount()` and `exitRequestFee()` (the cost is `count × fee`, paid by the user) | `WithdrawalRequested`, `WithdrawalFinalized`, `WithdrawalClaimed` |
 | History | | `Deposited(account)`, `WithdrawalRequested(owner)`, `WithdrawalFinalized(owner)`, `WithdrawalClaimed(owner)`, all with `account`/`owner` indexed |

@@ -23,6 +23,8 @@ contract CostBasisHandler is HandlerBase {
     mapping(address account => uint256) public ghostDeposited;
     mapping(address account => uint256) public ghostEarlyValue;
     mapping(address account => uint256) internal lastDepositAt;
+    /// Value when the window began plus the deposits since, less what was requested.
+    mapping(address account => uint256) internal ghostWindow;
     /// Splitter shares: minted by reports, minus redeemed.
     uint256 public ghostSplitterShares;
 
@@ -52,13 +54,20 @@ contract CostBasisHandler is HandlerBase {
         address actor = actors[actorSeed % actors.length];
         amount = bound(amount, 1 ether, 1000 ether);
         vm.deal(actor, amount);
+        uint256 value = pool.convertToAssets(ghostShares[actor]);
+        if (_isEarly(actor)) value = Math.min(value, ghostWindow[actor]);
         vm.prank(actor);
         try pool.deposit{value: amount}() returns (uint256 shares) {
             ghostShares[actor] += shares;
             ghostBasis[actor] += amount;
             ghostDeposited[actor] += amount;
             lastDepositAt[actor] = block.timestamp;
+            ghostWindow[actor] = value + amount;
         } catch {}
+    }
+
+    function _isEarly(address actor) internal view returns (bool) {
+        return block.timestamp < lastDepositAt[actor] + WINDOW;
     }
 
     function requestWithdraw(uint256 actorSeed, uint256 fractionBps) external {
@@ -68,11 +77,14 @@ contract CostBasisHandler is HandlerBase {
         if (shares == 0) return;
         uint256 value = pool.convertToAssets(shares);
         uint256 paidIn = Math.mulDiv(ghostBasis[actor], shares, free);
-        bool isEarly = block.timestamp < lastDepositAt[actor] + WINDOW;
+        bool isEarly = _isEarly(actor);
+        uint256 windowPart = Math.mulDiv(ghostWindow[actor], shares, free);
+        uint256 expected = isEarly ? Math.min(value, Math.min(paidIn, windowPart)) : value;
         vm.prank(actor);
         try pool.requestWithdraw(shares) returns (uint256 id) {
             uint256 maxAssets = pool.getWithdrawalRequest(id).maxAssets;
-            if (maxAssets != (isEarly ? Math.min(value, paidIn) : value)) ghostWrongTicketValue = true;
+            if (maxAssets != expected) ghostWrongTicketValue = true;
+            if (isEarly) ghostWindow[actor] -= windowPart;
             if (isEarly) ghostEarlyValue[actor] += maxAssets;
             if (isEarly && maxAssets < value) ++cappedTickets;
             if (!isEarly && maxAssets > paidIn) ++fullTicketsWithGain;

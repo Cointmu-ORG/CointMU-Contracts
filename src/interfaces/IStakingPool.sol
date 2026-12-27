@@ -90,9 +90,11 @@ interface IStakingPool {
         /// CMU this account can claim right now, in wei (finalized, unclaimed requests).
         uint256 claimableAssets;
         /// Time (Unix seconds) from which a withdrawal request gets the full value: 7 days after
-        /// the last deposit; 0 if the account never deposited. Before it a request for all shares
-        /// is worth min(assets, costBasis).
+        /// the last deposit; 0 if the account never deposited.
         uint64 fullValueFrom;
+        /// What a request for all shares is worth now, in wei: `assets`, or less before
+        /// `fullValueFrom` (spec 6.1).
+        uint256 withdrawableAssets;
     }
 
     /// @notice Pool state, in one call, for the "pool detail" screen.

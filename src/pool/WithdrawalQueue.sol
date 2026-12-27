@@ -88,7 +88,9 @@ library WithdrawalQueue {
         // Leaving soon after a deposit pays no rewards (spec 6.1); they stay with the others.
         // slither-disable-next-line timestamp (triaged in docs/static-analysis.md)
         if (block.timestamp < basis.lastDepositAt + PoolConstants.EARLY_EXIT_WINDOW) {
-            maxAssets = Math.min(maxAssets, paidIn);
+            uint256 windowPart = Math.mulDiv(basis.windowAssets, shares, free);
+            basis.windowAssets -= windowPart;
+            maxAssets = Math.min(maxAssets, Math.min(paidIn, windowPart));
         }
         if (maxAssets == 0) revert IStakingPool.ZeroAmount();
         // Commission shares have no cost basis: small payees must be able to redeem them.

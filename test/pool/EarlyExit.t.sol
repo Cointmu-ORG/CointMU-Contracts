@@ -58,6 +58,7 @@ contract EarlyExitTest is PoolFixture {
         total += _requestValue(bob, pool.sharesOf(bob));
         assertEq(total, 100 ether);
         assertEq(pool.exposed_costBasis(bob), 0);
+        assertEq(pool.positionOf(bob).withdrawableAssets, 0);
     }
 
     /// @dev The window is per account: a top-up restarts it for all of the account's shares.
@@ -76,6 +77,35 @@ contract EarlyExitTest is PoolFixture {
         vm.revertToState(snapshot);
         vm.warp(block.timestamp + WINDOW);
         assertApproxEqAbs(_requestValue(alice, pool.sharesOf(alice)), value + 1 ether, 2, "nothing is lost by waiting");
+    }
+
+    /// @dev Bob's 100 CMU lost value, then he adds 1 000: the new CMU earn nothing within the window,
+    ///      also not up to his old cost basis.
+    function test_topUp_afterALossEarnsNothingWithinTheWindow() public {
+        _deposit(bob, 100 ether);
+        pool.exposed_moveBufferToCl(100 ether);
+        pool.exposed_setClBalanceGwei(80e9); // 10 % lost
+        vm.warp(block.timestamp + WINDOW);
+        uint256 value = pool.convertToAssets(pool.sharesOf(bob));
+        assertApproxEqAbs(value, 90 ether, 1);
+        _deposit(bob, 1000 ether);
+        _gain(50e9);
+        assertGt(pool.positionOf(bob).assets, value + 1040 ether);
+        assertApproxEqAbs(pool.positionOf(bob).withdrawableAssets, value + 1000 ether, 1);
+        assertApproxEqAbs(_requestValue(bob, pool.sharesOf(bob)), value + 1000 ether, 1);
+    }
+
+    /// @dev A second small deposit does not make the rewards since the first one withdrawable.
+    function test_secondDeposit_doesNotRaiseTheLimit() public {
+        _deposit(bob, 100 ether);
+        pool.exposed_moveBufferToCl(100 ether);
+        pool.exposed_setClBalanceGwei(80e9);
+        vm.warp(block.timestamp + WINDOW);
+        uint256 value = pool.convertToAssets(pool.sharesOf(bob));
+        _deposit(bob, 50 ether);
+        _gain(10e9);
+        _deposit(bob, 1 ether);
+        assertApproxEqAbs(_requestValue(bob, pool.sharesOf(bob)), value + 51 ether, 1);
     }
 
     /// @dev A report with `gainGwei` one day later, under a rise bound of 5.48 % a day.
