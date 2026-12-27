@@ -160,7 +160,8 @@ interface IStakingPool {
         /// as the slashing is seen: their balance still counts in clBalanceGwei (spec 5.8).
         uint256[] exitedValidatorIds;
         /// ExitRequested validators still active `EXIT_REQUEST_TIMEOUT` after the request: the
-        /// beacon chain dropped it. They return to Staked so they can be picked again.
+        /// beacon chain dropped it. They return to Staked so they can be picked again. Also Exited
+        /// ones that an earlier report listed by mistake.
         uint256[] droppedExitValidatorIds;
         /// Finalize pending requests up to and including this id (0 = finalize none), at most 30
         /// per report (MAX_FINALIZATIONS_PER_REPORT); the rest wait for a later report. The oracle
@@ -424,9 +425,11 @@ interface IStakingPool {
     function stake(uint256[] calldata validatorIds) external;
 
     /// @notice Requests full exits through EIP-7002. Operator or owner. msg.value pays the
-    ///         request fees (never pool funds); the rest is refunded. ExitRequested validators may
-    ///         be requested again (the beacon chain drops requests it cannot apply without
-    ///         reverting here); EXIT_REQUEST_TIMEOUT still counts from the first request.
+    ///         request fees (never pool funds); the rest is refunded. ExitRequested and Exited
+    ///         validators may be requested again (the beacon chain drops requests it cannot apply
+    ///         without reverting here); EXIT_REQUEST_TIMEOUT still counts from the first request.
+    ///         A Staked validator younger than `MIN_EXIT_AGE`, or with a recent partial withdrawal,
+    ///         stays Staked: the beacon chain would ignore the request (spec 7.1 rule 9).
     /// @param maxFeePerRequest Highest fee per request the caller accepts.
     function requestValidatorExits(uint256[] calldata validatorIds, uint256 maxFeePerRequest) external payable;
 

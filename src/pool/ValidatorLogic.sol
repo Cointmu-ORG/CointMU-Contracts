@@ -87,10 +87,7 @@ library ValidatorLogic {
             );
         }
         _checkList(
-            l,
-            r.confirmedValidatorIds,
-            IStakingPool.ValidatorStatus.Predeposited,
-            IStakingPool.ValidatorStatus.Predeposited
+            l, r.confirmedValidatorIds, IStakingPool.ValidatorStatus.Predeposited, IStakingPool.ValidatorStatus.Invalid
         );
         _checkList(
             l,
@@ -105,7 +102,7 @@ library ValidatorLogic {
             l,
             r.droppedExitValidatorIds,
             IStakingPool.ValidatorStatus.ExitRequested,
-            IStakingPool.ValidatorStatus.ExitRequested
+            IStakingPool.ValidatorStatus.Exited
         );
         _checkDisjoint(l, r.confirmedValidatorIds, r.invalidValidatorIds);
         _checkDisjoint(l, r.exitedValidatorIds, r.droppedExitValidatorIds);
@@ -115,7 +112,7 @@ library ValidatorLogic {
             // slither-disable-next-line timestamp (triaged in docs/static-analysis.md)
             if (block.timestamp < l.validators[id].updatedAt + l.params.exitRequestTimeout) {
                 revert IStakingPool.ReportOutOfBounds(
-                    PoolConstants.CHECK_VALIDATOR_STATUS, id, uint256(IStakingPool.ValidatorStatus.ExitRequested)
+                    PoolConstants.CHECK_VALIDATOR_STATUS, id, uint256(l.validators[id].status)
                 );
             }
         }
@@ -218,7 +215,10 @@ library ValidatorLogic {
             }
             if (id >= all.length) revert IStakingPool.UnknownValidator(id);
             IStakingPool.ValidatorStatus status = all[id].status;
-            if (status != allowed && status != alsoAllowed) {
+            // A key marked Invalid by mistake can still be confirmed, a removed one never: it got no
+            // deposit and its slot may be reused.
+            bool isRemoved = status == IStakingPool.ValidatorStatus.Invalid && all[id].depositedGwei == 0;
+            if (isRemoved || (status != allowed && status != alsoAllowed)) {
                 revert IStakingPool.ReportOutOfBounds(PoolConstants.CHECK_VALIDATOR_STATUS, id, uint256(status));
             }
         }

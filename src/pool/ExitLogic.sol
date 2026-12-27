@@ -15,20 +15,33 @@ import {ValidatorState} from "./ValidatorState.sol";
 library ExitLogic {
     using ValidatorState for StakingPoolStorage.Layout;
 
-    /// @notice Requests a full exit for each id (Staked or ExitRequested), paying `fee` each.
-    function requestExits(StakingPoolStorage.Layout storage l, uint256[] memory ids, uint256 fee, bool isForced)
-        external
-    {
+    /// @notice Requests a full exit for each id (Staked, ExitRequested or Exited), paying `fee`
+    ///         each. A Staked validator becomes ExitRequested, and so counts as 32 CMU on its way,
+    ///         only if the beacon chain can act on the request now (spec 7.1 rule 9). An Exited one
+    ///         keeps its status: the request matters only if a report listed it by mistake.
+    function requestExits(
+        StakingPoolStorage.Layout storage l,
+        uint256[] memory ids,
+        uint256 fee,
+        bool isForced,
+        uint64 genesisTime,
+        uint64 secondsPerSlot
+    ) external {
         for (uint256 i; i < ids.length; ++i) {
             uint256 id = ids[i];
             if (id >= l.validators.length) revert IStakingPool.UnknownValidator(id);
             IStakingPool.ValidatorStatus status = l.validators[id].status;
-            if (status != IStakingPool.ValidatorStatus.Staked && status != IStakingPool.ValidatorStatus.ExitRequested) {
+            if (
+                status != IStakingPool.ValidatorStatus.Staked && status != IStakingPool.ValidatorStatus.ExitRequested
+                    && status != IStakingPool.ValidatorStatus.Exited
+            ) {
                 revert IStakingPool.InvalidValidatorStatus(id, status);
             }
             // A repeat request keeps updatedAt: EXIT_REQUEST_TIMEOUT counts from the first one, so a
             // new request cannot make a report that lists the exit as dropped revert.
-            if (status == IStakingPool.ValidatorStatus.Staked) {
+            uint256 readyAt = _exitReadyAt(l, id, genesisTime, secondsPerSlot);
+            // slither-disable-next-line timestamp (triaged in docs/static-analysis.md)
+            if (status == IStakingPool.ValidatorStatus.Staked && readyAt <= block.timestamp) {
                 l.setStatus(id, IStakingPool.ValidatorStatus.ExitRequested);
             }
             // slither-disable-next-line reentrancy-events (triaged in docs/static-analysis.md)
@@ -65,7 +78,7 @@ library ExitLogic {
         uint256 total = l.validators.length;
         for (uint256 id; id < total && found < count; ++id) {
             if (l.validators[id].status != IStakingPool.ValidatorStatus.Staked) continue;
-            uint256 readyAt = _forcedExitReadyAt(l, id, genesisTime, secondsPerSlot);
+            uint256 readyAt = _exitReadyAt(l, id, genesisTime, secondsPerSlot);
             // slither-disable-next-line timestamp (triaged in docs/static-analysis.md)
             if (readyAt > block.timestamp) {
                 if (readyAt < earliest) earliest = readyAt;
@@ -81,12 +94,11 @@ library ExitLogic {
     }
 
     /// @dev The later of: stake time + `minExitAge`, and the end of the partial cooldown.
-    function _forcedExitReadyAt(
-        StakingPoolStorage.Layout storage l,
-        uint256 id,
-        uint64 genesisTime,
-        uint64 secondsPerSlot
-    ) private view returns (uint256 readyAt) {
+    function _exitReadyAt(StakingPoolStorage.Layout storage l, uint256 id, uint64 genesisTime, uint64 secondsPerSlot)
+        private
+        view
+        returns (uint256 readyAt)
+    {
         ExitClock memory clock = l.exitClocks[id];
         readyAt = uint256(clock.stakedAt) + l.params.minExitAge;
         uint256 lastPartialSlot = clock.lastPartialSlot;
