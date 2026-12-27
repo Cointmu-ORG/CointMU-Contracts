@@ -49,8 +49,9 @@ library WithdrawalQueue {
     }
 
     /// @notice Finalizes pending requests in id order, up to `upToId` and at most
-    ///         MAX_FINALIZATIONS_PER_REPORT of them, while the buffer covers each one. A ticket
-    ///         gets min(value at request, value now), which never lowers the share price. Does
+    ///         MAX_FINALIZATIONS_PER_REPORT of them. A ticket gets min(value at request, value
+    ///         now), which never lowers the share price. The first one the buffer does not cover
+    ///         gets what is there and stays pending for the rest, so CMU never lies idle. Does
     ///         nothing while a loss is unresolved (spec 5.5): only a continuation can get here
     ///         then, at the old price.
     function finalizeUpTo(StakingPoolStorage.Layout storage l, uint256 upToId) external {
@@ -65,7 +66,10 @@ library WithdrawalQueue {
         for (; id <= last; ++id) {
             IStakingPool.WithdrawalRequest storage r = l.requests[id];
             uint256 assets = Math.min(r.maxAssets, t.toAssets(r.shares));
-            if (left < assets) break;
+            if (left < assets) {
+                left -= _payPart(l, t, r, id, left, assets);
+                break;
+            }
             left -= assets;
             _burn(l, t, r.owner, r.shares, assets, r.maxAssets);
             _finalize(l, r, id, assets);
@@ -74,6 +78,27 @@ library WithdrawalQueue {
         (l.totalShares, l.totalEscrowedShares, l.pendingWithdrawalAssets) = (t.shares, t.escrowed, t.pending);
         SharePrice.dropTicketPrices(l);
         SharePrice.enforceLimit(l);
+    }
+
+    /// @notice Marks what the caller's ticket can pay out as claimed. A ticket paid in part stays
+    ///         pending for the rest.
+    function claim(StakingPoolStorage.Layout storage l, uint256 requestId) external returns (uint256 assets) {
+        IStakingPool.WithdrawalRequest storage r = l.requests[requestId];
+        IStakingPool.WithdrawalStatus status = r.status;
+        if (status == IStakingPool.WithdrawalStatus.None) revert IStakingPool.UnknownRequest(requestId);
+        if (r.owner != msg.sender) revert IStakingPool.NotRequestOwner(requestId, msg.sender);
+        assets = r.assets;
+        if (status == IStakingPool.WithdrawalStatus.Finalized) {
+            r.status = IStakingPool.WithdrawalStatus.Claimed;
+        } else {
+            if (status == IStakingPool.WithdrawalStatus.Claimed || assets == 0) {
+                revert IStakingPool.InvalidRequestStatus(requestId, status);
+            }
+            r.assets = 0;
+        }
+        l.reservedAssets -= assets;
+        l.accountedBalance -= assets;
+        emit IStakingPool.WithdrawalClaimed(requestId, msg.sender, assets);
     }
 
     /// @dev Value the ticket is capped at; takes the shares' part of the caller's cost basis.
@@ -100,6 +125,27 @@ library WithdrawalQueue {
         basis.assets -= uint192(paidIn); // paidIn <= basis.assets, since shares <= free
     }
 
+    /// @dev Pays `available` of a ticket worth `assets`; shares and `maxAssets` fall by the same part.
+    function _payPart(
+        StakingPoolStorage.Layout storage l,
+        SharePrice.Totals memory t,
+        IStakingPool.WithdrawalRequest storage r,
+        uint256 id,
+        uint256 available,
+        uint256 assets
+    ) private returns (uint256 paid) {
+        if (available < PoolConstants.MIN_WITHDRAWAL) return 0;
+        uint256 shares = Math.mulDiv(r.shares, available, assets);
+        uint256 maxAssets = Math.mulDiv(r.maxAssets, available, assets);
+        _burn(l, t, r.owner, shares, available, maxAssets);
+        r.shares -= shares;
+        r.maxAssets -= maxAssets;
+        r.assets += available;
+        l.lastFinalizedCumulativeMaxAssets += maxAssets;
+        emit IStakingPool.WithdrawalPartlyFinalized(id, r.owner, available, r.maxAssets);
+        return available;
+    }
+
     /// @dev Burns escrowed shares for `assets`. The caller writes the totals back.
     function _burn(
         StakingPoolStorage.Layout storage l,
@@ -123,7 +169,7 @@ library WithdrawalQueue {
         uint256 assets
     ) private {
         r.status = IStakingPool.WithdrawalStatus.Finalized;
-        r.assets = assets;
+        r.assets += assets;
         r.finalizedAt = uint64(block.timestamp);
         l.lastFinalizedRequestId = id;
         l.lastFinalizedCumulativeMaxAssets = r.cumulativeMaxAssets;

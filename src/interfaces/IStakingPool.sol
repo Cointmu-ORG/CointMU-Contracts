@@ -49,7 +49,8 @@ interface IStakingPool {
     enum WithdrawalStatus {
         /// Unused zero value; returned for ids that do not exist.
         None,
-        /// Shares are escrowed in the pool; waiting for liquidity and the next report.
+        /// Shares are escrowed in the pool; waiting for liquidity and the next report. A part may
+        /// be paid already.
         Pending,
         /// Value is fixed and CMU is reserved; the owner can claim.
         Finalized,
@@ -61,15 +62,17 @@ interface IStakingPool {
     struct WithdrawalRequest {
         address owner;
         WithdrawalStatus status;
-        /// Shares escrowed by the request (burned at finalization).
+        /// Shares still escrowed by the request, or burned with its last part.
         uint256 shares;
         /// Value of `shares` at request time, in wei. The final value is never higher.
         uint256 maxAssets;
-        /// Value fixed at finalization, in wei: min(maxAssets, value at finalization). Zero
-        /// while pending.
+        /// CMU `claim` pays, in wei: each finalized part adds min(maxAssets, value at
+        /// finalization). A claim resets it while the request is pending; a Claimed request keeps
+        /// the amount of its last claim.
         uint256 assets;
-        /// Sum of maxAssets of all requests up to and including this one, in wei. Queue ahead
-        /// of this request = cumulativeMaxAssets - maxAssets - lastFinalizedCumulativeMaxAssets().
+        /// Sum of maxAssets of all requests up to and including this one, as they were requested,
+        /// in wei. Still to be paid ahead of this request = cumulativeMaxAssets - maxAssets -
+        /// lastFinalizedCumulativeMaxAssets(), at least 0.
         uint256 cumulativeMaxAssets;
         uint64 requestedAt;
         uint64 finalizedAt;
@@ -182,10 +185,17 @@ interface IStakingPool {
     /// @notice A withdrawal request was created; `shares` moved into escrow.
     event WithdrawalRequested(uint256 indexed requestId, address indexed owner, uint256 shares, uint256 maxAssets);
 
-    /// @notice A pending request was finalized: its shares were burned and `assets` reserved.
+    /// @notice A pending request was finalized: its shares were burned and `assets` reserved. Parts
+    ///         finalized earlier are not in `assets` (WithdrawalPartlyFinalized).
     event WithdrawalFinalized(uint256 indexed requestId, address indexed owner, uint256 assets);
 
-    /// @notice A finalized request was paid out.
+    /// @notice The buffer covered only a part of the oldest pending request: `assets` are reserved
+    ///         and can be claimed. The request stays pending for at most `remainingMaxAssets`.
+    event WithdrawalPartlyFinalized(
+        uint256 indexed requestId, address indexed owner, uint256 assets, uint256 remainingMaxAssets
+    );
+
+    /// @notice A finalized request, or a finalized part of a pending one, was paid out.
     event WithdrawalClaimed(uint256 indexed requestId, address indexed owner, uint256 assets);
 
     // ---------------------------------------------------------------------------------------
@@ -375,6 +385,10 @@ interface IStakingPool {
     /// @notice `deposit` while the pool cannot pay every pending ticket its `maxAssets`: a loss after
     ///         the requests. Open again when those tickets are finalized or rewards made up for it.
     error TicketsNotCovered();
+    /// @notice `depositAndStake` while buffer and exits in flight cover the queue: use `deposit`.
+    error WithdrawalQueueCovered();
+    /// @notice `depositAndStake` needs exactly the missing stake of every listed key.
+    error WrongStakeValue(uint256 required, uint256 provided);
     /// @notice A pagination limit above the maximum page size.
     error PageLimitTooLarge(uint256 limit, uint256 max);
     /// @notice `setParameter` or `setRole` got a name it does not know.
@@ -403,7 +417,8 @@ interface IStakingPool {
     /// @return requestId Id of the new request.
     function requestWithdraw(uint256 shares) external returns (uint256 requestId);
 
-    /// @notice Pays a finalized request to its owner (the caller).
+    /// @notice Pays a finalized request, or the finalized part of a pending one, to its owner (the
+    ///         caller).
     /// @dev Never paused. Only the request owner can claim.
     /// @return assets CMU paid, in wei.
     function claim(uint256 requestId) external returns (uint256 assets);
@@ -469,6 +484,14 @@ interface IStakingPool {
     ///      Validators already exiting count against the shortfall, so repeated calls cannot exit
     ///      more than the queue needs.
     function triggerForcedExits(uint256 maxValidators, uint256 maxFeePerRequest) external payable;
+
+    /// @notice Deposits msg.value like `deposit` and sends it straight to Confirmed keys as their
+    ///         missing stake. Anyone, but only while the withdrawal queue is uncovered.
+    /// @dev A key with only its pre-deposit cannot exit, and `stake` may not use CMU that the queue
+    ///      needs. This lets such keys reach 32 CMU, so their exit returns the pre-deposit too.
+    /// @param validatorIds Confirmed keys. msg.value must be their missing stake exactly.
+    /// @return shares Shares minted.
+    function depositAndStake(uint256[] calldata validatorIds) external payable returns (uint256 shares);
 
     // ---------------------------------------------------------------------------------------
     // Oracle

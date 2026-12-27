@@ -58,6 +58,9 @@ contract PoolHandler is HandlerBase {
     uint256 public ghostRewardsOffered;
     uint256 public ghostMaxHighWaterMark;
     bool public ghostClaimAboveTicket;
+    /// maxAssets at the request; a part that is paid lowers the stored one.
+    mapping(uint256 id => uint256) public ghostTicketMax;
+    mapping(uint256 id => uint256) public ghostTicketPaid;
     bool public ghostCommissionBelowMark;
     bool public ghostHighWaterMarkDropped;
     bool public ghostPriceAboveMark;
@@ -101,7 +104,9 @@ contract PoolHandler is HandlerBase {
         uint256 shares = (pool.sharesOf(actor) * bound(fractionBps, 1, BPS)) / BPS;
         if (shares == 0) return;
         vm.prank(actor);
-        try pool.requestWithdraw(shares) {} catch {}
+        try pool.requestWithdraw(shares) returns (uint256 id) {
+            ghostTicketMax[id] = pool.getWithdrawalRequest(id).maxAssets;
+        } catch {}
     }
 
     function claim(uint256 actorSeed, uint256 indexSeed) external {
@@ -116,7 +121,8 @@ contract PoolHandler is HandlerBase {
             uint256 paid = actor.balance - before;
             ghostPaid += paid;
             ++claims;
-            if (paid > request.maxAssets || paid != request.assets) ghostClaimAboveTicket = true;
+            ghostTicketPaid[id] += paid;
+            if (ghostTicketPaid[id] > ghostTicketMax[id] || paid != request.assets) ghostClaimAboveTicket = true;
         } catch {}
     }
 

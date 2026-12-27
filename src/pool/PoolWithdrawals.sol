@@ -20,17 +20,7 @@ abstract contract PoolWithdrawals is PoolShares {
 
     /// @inheritdoc IStakingPool
     function claim(uint256 requestId) external nonReentrant returns (uint256 assets) {
-        Layout storage l = _layout();
-        WithdrawalRequest storage r = l.requests[requestId];
-        if (r.status == WithdrawalStatus.None) revert UnknownRequest(requestId);
-        if (r.owner != msg.sender) revert NotRequestOwner(requestId, msg.sender);
-        if (r.status != WithdrawalStatus.Finalized) revert InvalidRequestStatus(requestId, r.status);
-
-        assets = r.assets;
-        r.status = WithdrawalStatus.Claimed;
-        l.reservedAssets -= assets;
-        l.accountedBalance -= assets;
-        emit WithdrawalClaimed(requestId, msg.sender, assets);
+        assets = WithdrawalQueue.claim(_layout(), requestId);
         _sendToCaller(assets);
     }
 

@@ -21,25 +21,7 @@ abstract contract PoolShares is StakingPoolStorage, ReentrancyGuardTransient {
     /// @inheritdoc IStakingPool
     function deposit() external payable nonReentrant returns (uint256 shares) {
         if (!SharePrice.coversTickets(_layout(), SharePrice.load(_layout()))) revert TicketsNotCovered();
-        Layout storage l = _layout();
-        if (_areDepositsPaused()) revert DepositsPaused();
-        if (l.heldReportHash != bytes32(0)) revert ReportIsHeld(l.heldRefSlot);
-        // A rejected loss may still be real: no deposits at the old price until a value report applies.
-        if (l.lossSeriesRefSlot != 0) revert LossUnresolved(l.lossSeriesRefSlot);
-        if (msg.value < l.minDeposit) revert DepositTooSmall(msg.value, l.minDeposit);
-        shares = _toShares(msg.value);
-        if (shares == 0) revert ZeroShares();
-
-        CostBasis storage basis = l.costBasis[msg.sender];
-        // A deposit inside the window must not raise the limit to rewards earned since it began.
-        uint256 value = _toAssets(l.shares[msg.sender]);
-        if (_isInExitWindow(basis)) value = Math.min(value, basis.windowAssets);
-        basis.windowAssets = value + msg.value;
-        _mint(msg.sender, shares);
-        l.accountedBalance += msg.value;
-        basis.assets += msg.value.toUint192();
-        basis.lastDepositAt = uint64(block.timestamp);
-        emit Deposited(msg.sender, msg.value, shares);
+        return _deposit();
     }
 
     /// @inheritdoc IStakingPool
@@ -136,6 +118,29 @@ abstract contract PoolShares is StakingPoolStorage, ReentrancyGuardTransient {
         Layout storage l = _layout();
         // slither-disable-next-line timestamp (triaged in docs/static-analysis.md)
         return l.reportsPaused || block.timestamp < l.guardianReportsPauseEnd;
+    }
+
+    /// @dev Mints shares to the caller for msg.value (spec 4).
+    function _deposit() internal returns (uint256 shares) {
+        Layout storage l = _layout();
+        if (_areDepositsPaused()) revert DepositsPaused();
+        if (l.heldReportHash != bytes32(0)) revert ReportIsHeld(l.heldRefSlot);
+        // A rejected loss may still be real: no deposits at the old price until a value report applies.
+        if (l.lossSeriesRefSlot != 0) revert LossUnresolved(l.lossSeriesRefSlot);
+        if (msg.value < l.minDeposit) revert DepositTooSmall(msg.value, l.minDeposit);
+        shares = _toShares(msg.value);
+        if (shares == 0) revert ZeroShares();
+
+        CostBasis storage basis = l.costBasis[msg.sender];
+        // A deposit inside the window must not raise the limit to rewards earned since it began.
+        uint256 value = _toAssets(l.shares[msg.sender]);
+        if (_isInExitWindow(basis)) value = Math.min(value, basis.windowAssets);
+        basis.windowAssets = value + msg.value;
+        _mint(msg.sender, shares);
+        l.accountedBalance += msg.value;
+        basis.assets += msg.value.toUint192();
+        basis.lastDepositAt = uint64(block.timestamp);
+        emit Deposited(msg.sender, msg.value, shares);
     }
 
     function _isInExitWindow(CostBasis storage basis) internal view returns (bool) {

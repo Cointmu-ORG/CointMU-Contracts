@@ -91,7 +91,7 @@ changed) and a new implementation linked to them, then points the beacon at it; 
 | Operator | One per pool, chosen at creation | Add or remove keys, pre-deposit, stake, request exits and partial withdrawals, propose commission | Move CMU anywhere but the deposit contract; raise commission without the timelock or above the cap |
 | Oracle | 3-of-5 committee contract, members independent of the operators (devnet: one EOA), D3. For now the maintainers run every member (5.4) | `submitReport` within bounds | Move CMU; skip the bounds |
 | Commission recipient | The commission splitter (D9, section 9.1) | Receives commission as shares, attributes them per report to the operator and treasury of that moment, redeems each payee's shares through the queue like any user | Anything else |
-| Anyone | | `deposit`, `requestWithdraw`, `claim` (own tickets), `applyCommission`, `triggerForcedExits` when eligible | |
+| Anyone | | `deposit`, `requestWithdraw`, `claim` (own tickets), `applyCommission`, `triggerForcedExits` when eligible, `depositAndStake` while the queue is uncovered | |
 
 Roles are single addresses (`owner()`, `operator()`, `oracle()`, `guardian()`). The oracle
 address can be a committee contract; the pool only checks `msg.sender == oracle`.
@@ -193,7 +193,9 @@ that tickets share, the first fraction is the higher one.
 **Deposits wait while tickets share a loss.** The first fraction treats all tickets alike, but older ones can
 have a lower `maxAssets` per share and bear less of the loss. The price is then below what the other shares are worth,
 and a deposit would take the difference. So `deposit` reverts `TicketsNotCovered` while the price is below the highest `maxAssets` per
-share of the pending tickets, until the reports finalize those tickets or rewards make up for the loss.
+share of the pending tickets, until the reports finalize those tickets or rewards make up for the loss. `depositAndStake`
+(6.2) stays open, since it is the way out of a queue that nothing else can pay; what it can gain is limited to the
+31 CMU of each `Confirmed` key.
 
 **Commission** is measured, minted and compared with the high-water mark at this same price. It is charged on at
 most what the validators can earn since the last value report: the rise bound (5.5) of
@@ -793,6 +795,7 @@ sequenceDiagram
 stateDiagram-v2
     [*] --> Pending: requestWithdraw
     Pending --> Finalized: report finalizes (FIFO, liquidity permitting)
+    Pending --> Pending: report pays a part, claim takes it
     Finalized --> Claimed: claim by owner
     Claimed --> [*]
 ```
@@ -826,7 +829,12 @@ Rules:
   ticket against a stale report.
 - After a slashing that costs the pool more than 0.1 %, the oracle finalizes nothing until the main
   penalty has landed (5.8 rule 4).
-- Finalization needs `bufferedAssets >= assets`. CMU in `reservedAssets` belongs to its ticket
+- **A ticket can be paid in parts.** If the buffer covers only a part of the oldest ticket (at least 0.1
+  CMU), the report finalizes that part (`WithdrawalPartlyFinalized`) and the ticket stays `Pending` for
+  the rest. Shares and `maxAssets` fall by the same fraction, so the rest is worth what it was, still
+  bears losses, and keeps its place and age. The owner can `claim` each part at once. So one large ticket
+  does not keep CMU idle, and a pool that winds down pays out all it has.
+- Otherwise finalization needs `bufferedAssets >= assets`. CMU in `reservedAssets` belongs to its ticket
   and is out of `totalAssets`.
 - `requestWithdraw` and `claim` are **never paused**.
 - `claim` pays the ticket owner only.
@@ -840,6 +848,12 @@ The buffer is the unstaked part of the pool. Its CMU is spent in this order:
 3. The buffer target: `BUFFER_TARGET_BPS` of totalAssets (D13: 500 = 5 %), so small
    withdrawals finalize at the next report without any exit.
 4. Only the excess may be staked. `stake` reverts with `InsufficientBuffer` otherwise.
+
+**Keys with only a pre-deposit.** A key with 1 CMU never becomes active, so the beacon chain cannot exit
+it, and `stake` may not spend CMU that the queue needs. `depositAndStake(ids)` is the way out: while the
+queue is uncovered (7.1 rule 4), anyone can deposit the missing 31 CMU of `Confirmed` keys. The depositor gets
+shares like for any deposit, and the CMU goes straight to the keys. Later their exit returns 32 CMU each. The depositor
+carries the usual risk of the pool for that time.
 
 ### 6.3 Waiting times
 
