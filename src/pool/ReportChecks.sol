@@ -50,10 +50,14 @@ library ReportChecks {
         }
     }
 
-    /// @notice Rejects a report that describes a slot too far in the past (spec 5.5). Only
-    ///         `submitReport` calls it: a held report stays confirmable however long it waits.
-    ///         `checkStructure` already ruled out a future `refSlot`.
-    function checkAge(uint64 refSlot, uint64 currentSlot) external pure {
+    /// @notice Rejects a report that describes a slot too far in the past, or one that is not after
+    ///         the block that applied the last report (spec 5.5): that report's CMU would still be
+    ///         in this one's `elReceivedWei`. Only `submitReport` calls it: a held report stays
+    ///         confirmable however long it waits. `checkStructure` already ruled out a future
+    ///         `refSlot`.
+    /// @param landedSlot Slot of the block that applied the last report.
+    function checkAge(uint64 refSlot, uint64 currentSlot, uint64 landedSlot) external pure {
+        if (refSlot <= landedSlot) revert IStakingPool.StaleReport(refSlot, landedSlot);
         uint64 age = currentSlot - refSlot;
         if (age > PoolConstants.MAX_REPORT_AGE_SLOTS) {
             revert IStakingPool.ReportOutOfBounds(
@@ -145,6 +149,7 @@ library ReportChecks {
         // nobody reported the loss, such as a pause, does not count.
         bool isInSeries = l.lossSeriesRefSlot != 0 && _isAboutAsLarge(loss, l.lossSeriesLossGwei, limit)
             && gap <= PoolConstants.LOSS_SERIES_MAX_GAP;
+        if (gap > PoolConstants.LOSS_SERIES_MAX_GAP) l.firstHeldLossGwei = 0; // the window ends too
         bool isConfirmingLoss =
             _isInLossWindow(l, loss, limit) && r.refSlot >= l.firstHeldRefSlot + l.params.lossConfirmSlots;
         if (isConfirmingLoss || _isOverdue(l, r.refSlot, isInSeries, secondsPerSlot)) {

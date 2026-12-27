@@ -25,7 +25,7 @@ abstract contract PoolReports is PoolWithdrawals {
             revert StaleReport(report.refSlot, l.heldRefSlot);
         }
         _checkReport(report);
-        ReportChecks.checkAge(report.refSlot, _currentSlot());
+        ReportChecks.checkAge(report.refSlot, _currentSlot(), _slotAt(l.lastReportTimestamp));
 
         (bool applies, ReportChecks.Assessment memory a) =
             ReportChecks.applyBounds(_layout(), report, _assess(report), SECONDS_PER_SLOT);

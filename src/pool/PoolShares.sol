@@ -110,7 +110,11 @@ abstract contract PoolShares is StakingPoolStorage, ReentrancyGuardTransient {
 
     /// @dev Beacon slot of the current block, from the immutable genesis time and slot length.
     function _currentSlot() internal view returns (uint64) {
-        return uint64((block.timestamp - GENESIS_TIME) / SECONDS_PER_SLOT);
+        return _slotAt(block.timestamp);
+    }
+
+    function _slotAt(uint256 time) internal view returns (uint64) {
+        return uint64((time - GENESIS_TIME) / SECONDS_PER_SLOT);
     }
 
     /// @dev Paused by the owner, or by the guardian for GUARDIAN_PAUSE_DURATION at most.

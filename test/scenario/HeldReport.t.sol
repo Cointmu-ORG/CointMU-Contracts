@@ -55,7 +55,12 @@ contract HeldReportScenarioTest is ScenarioBase {
     /// @dev A committee keeps its address when its members change, so the pool sees no change.
     function test_newMembersAloneKeepTheLossWindow() public {
         address[] memory next = _nextMembers();
-        _governance(d.committee, 0, abi.encodeCall(IOracleCommittee.setMembers, (next, QUORUM)));
+        bytes memory call = abi.encodeCall(IOracleCommittee.setMembers, (next, QUORUM));
+        _schedule(d.committee, 0, call);
+        vm.warp(block.timestamp + TIMELOCK_DELAY - 1 days);
+        _valueReport(pool, 54e9, 0); // the old members open a window just before they go
+        assertTrue(pool.poolSummary().isReportHeld);
+        _execute(d.committee, 0, call);
         members = next;
         _valueReport(pool, 54e9, 0);
         assertFalse(pool.poolSummary().isReportHeld, "confirms the old members' report");

@@ -77,6 +77,42 @@ contract ReportRulesTest is PoolFixture {
     }
 
     // ---------------------------------------------------------------------------------------
+    // Snapshot after the last applied report
+    // ---------------------------------------------------------------------------------------
+
+    /// @dev The snapshot still shows the 2 CMU that the confirmed report accounted for meanwhile.
+    function test_snapshot_beforeAConfirmedReportIsStale() public {
+        vm.deal(address(pool), pool.exposed_accountedBalance() + 2 ether);
+        IStakingPool.OracleReport memory held = _reportAfter(1 days);
+        held.clBalanceGwei -= 10e9;
+        held.elReceivedWei = 2 ether;
+        _submit(held);
+        IStakingPool.OracleReport memory next = _reportAfter(12 hours);
+        (next.clBalanceGwei, next.elReceivedWei) = (held.clBalanceGwei, 2 ether);
+
+        vm.warp(block.timestamp + 10 minutes);
+        vm.prank(guardian);
+        pool.confirmHeldReport(held);
+        vm.deal(address(pool), address(pool).balance + 2 ether); // arrives after the snapshot
+        uint64 landed = _currentSlot();
+
+        vm.expectRevert(abi.encodeWithSelector(IStakingPool.StaleReport.selector, next.refSlot, landed));
+        vm.prank(oracle);
+        pool.submitReport(next);
+    }
+
+    function test_snapshot_firstSlotAfterTheLandingBlockApplies() public {
+        IStakingPool.OracleReport memory r = _reportAfter(1 days);
+        vm.warp(block.timestamp + 10 minutes);
+        _submit(r);
+        uint64 landed = _currentSlot();
+        r = _reportAfter(SECONDS_PER_SLOT);
+        assertEq(r.refSlot, landed + 1);
+        _submit(r);
+        assertEq(pool.exposed_lastRefSlot(), landed + 1);
+    }
+
+    // ---------------------------------------------------------------------------------------
     // Confirming a held loss
     // ---------------------------------------------------------------------------------------
 
@@ -111,6 +147,22 @@ contract ReportRulesTest is PoolFixture {
         (bool isHeld, uint64 firstHeld) = _held();
         assertTrue(isHeld);
         assertEq(firstHeld, third.refSlot);
+    }
+
+    /// @dev A window ends with a silence of more than 3 days, like a series.
+    function test_loss_afterALongSilenceIsHeldAgain() public {
+        _loss(1 days, 6e9);
+        uint256 snapshot = vm.snapshotState();
+        _loss(3 days, 6e9);
+        (bool isHeld,) = _held();
+        assertFalse(isHeld, "3 days: still confirms");
+
+        vm.revertToState(snapshot);
+        IStakingPool.OracleReport memory r = _loss(3 days + SECONDS_PER_SLOT, 6e9);
+        uint64 firstHeld;
+        (isHeld, firstHeld) = _held();
+        assertTrue(isHeld, "longer: a new hold");
+        assertEq(firstHeld, r.refSlot);
     }
 
     function test_loss_openingLossIsStoredRoundedUpAndCleared() public {
