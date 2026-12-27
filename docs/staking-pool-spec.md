@@ -249,8 +249,9 @@ id lists only move statuses and never enter the valuation (`totalAssets` = buffe
 `clBalanceGwei` + in-flight deposits, 5.2), so a report that lists some validators and not
 others still counts every validator exactly once:
 
-1. `clBalanceGwei` covers **every validator of the pool**: its key received a deposit from the pool
-   (`depositedGwei > 0`) and its withdrawal credentials equal `withdrawalCredentials()`. Its status in
+1. `clBalanceGwei` covers **every validator of the pool**: its key ever received a deposit from the pool
+   (`depositedGwei > 0`, also if its slot was freed since: `removeValidators` clears the field, so the oracle
+   keeps its own list from the events) and its withdrawal credentials equal `withdrawalCredentials()`. Its status in
    the pool does not matter, nor whether this report lists it. The balance of any other validator with
    these credentials reaches the pool as `elReceivedWei` when it is swept. A pre-deposited key that is
    not confirmed yet counts its 1 CMU here once the beacon chain has processed the deposit; leaving it
@@ -1063,17 +1064,21 @@ Defences:
 3. **Confirm before staking.** The rest is staked only after the oracle confirms (v1.1: an
    EIP-4788 proof) that the beacon validator has the pool's credentials. A front-run key is
    marked `Invalid`.
-4. **Vetted key limit.** The owner caps how many keys the operator may add (`VETTED_KEY_LIMIT`).
+4. **Vetted key limit.** The owner caps how many keys the operator may have (`VETTED_KEY_LIMIT`).
+   Exited keys do not count, so a pool that turns its stake over does not run out of keys.
    Removing a key that never got a deposit frees its slot: the next key added takes over its id, so
    indexers must follow `ValidatorAdded`. A new operator can thus clear the keys the old one left. A key
-   with a pre-deposit keeps its slot for good. Raise the limit in small steps, as keys are used, never
+   that lost its pre-deposit keeps its slot for good. An `Exited` key keeps it for 60 days
+   (`EXITED_KEY_RETENTION`), so a later report can undo a wrong listing (5.5) and the balance of a slashed
+   validator is normally swept first; then the operator can
+   remove it. Raise the limit in small steps, as keys are used, never
    straight to the maximum: an operator can waste every slot it is given, at 1 CMU of the pool each.
    This bounds both the 1 CMU exposure and bad keys. It also bounds the forced-exit scan
    (7.1), so `setParameter` and `initialize` refuse more than **1 500** keys
-   (`MAX_VETTED_KEY_LIMIT`). The worst-case `triggerForcedExits` costs about 5 400 gas per key:
-   5 421 904 gas at 1 000 keys and 8 033 241 gas at 1 500 keys. With Osaka the binding limit is
+   (`MAX_VETTED_KEY_LIMIT`), and `addValidators` refuses more than 1 500 slots, `Exited` keys included. The worst-case `triggerForcedExits` (every key but the last in
+   the partial cooldown) costs about 6 000 gas per key: 6 078 282 gas at 1 000 keys and 9 011 737 gas at 1 500 keys. With Osaka the binding limit is
    the EIP-7825 transaction gas cap, 2^24 = 16 777 216, which is below the block gas limit
-   (devnet 60M; mainnet genesis 30M). At 1 500 keys the worst case stays under half of the
+   (devnet 60M; mainnet genesis 30M). At 1 500 keys the worst case is 54 % of the
    transaction cap, which leaves room for gas repricing.
 
 An invalid BLS signature on the pre-deposit also loses 1 CMU: the beacon chain skips the deposit.
@@ -1121,6 +1126,7 @@ stateDiagram-v2
     ExitRequested --> Exited: report (balance swept, or slashed)
     Exited --> Staked: report undoes a wrong listing
     Invalid --> Confirmed: report undoes a wrong listing (keys with a pre-deposit)
+    Exited --> Invalid: removeValidators, 60 days later
     Exited --> [*]
     Invalid --> Registered: addValidators reuses the id (removed keys only)
     Invalid --> [*]

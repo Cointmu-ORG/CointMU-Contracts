@@ -13,7 +13,7 @@ contract PoolExitsTest is PoolFixture {
     uint256 internal constant FEE = 7;
     uint256 internal constant STAKE = 32 ether;
     /// @dev A11: the 1 000-key forced exit must stay far below a 30M block; pinned with headroom.
-    uint256 internal constant FORCED_GAS_CAP_AT_1000_KEYS = 6_000_000;
+    uint256 internal constant FORCED_GAS_CAP_AT_1000_KEYS = 6_500_000;
     /// @dev EIP-7825 per-transaction gas cap (Osaka).
     uint256 internal constant TX_GAS_CAP = 1 << 24;
     /// @dev Mirrors PoolConstants.PARTIAL_EXIT_COOLDOWN_SLOTS: (256 + 5 + 27) epochs of 32 slots.
@@ -511,8 +511,8 @@ contract PoolExitsTest is PoolFixture {
         pool.triggerForcedExits{value: 1 ether}(2, FEE - 1);
     }
 
-    /// @dev A11: worst case for the linear scan. `keys - 1` young Staked validators before the
-    ///      only eligible one, so every id is read twice (status and exit clock).
+    /// @dev A11: worst case for the linear scan. `keys - 1` Staked validators in the partial cooldown
+    ///      before the only eligible one, so three words are read for each.
     function _forcedGasWorstCase(uint32 keys) internal returns (uint256 used) {
         pool.exposed_setParams(_defaultsWith(keys + 1));
         _staked(1);
@@ -526,6 +526,11 @@ contract PoolExitsTest is PoolFixture {
         }
         _staked(1); // id `keys`: the eligible one, aged below
         pool.exposed_setStakedAt(keys, 0);
+        uint64 slot = uint64((block.timestamp - GENESIS_TIME) / SECONDS_PER_SLOT);
+        for (uint256 id = 1; id < keys; ++id) {
+            pool.exposed_setStakedAt(id, 0);
+            pool.exposed_setLastPartialSlot(id, slot);
+        }
         assertEq(pool.validatorCount(), keys + 1);
 
         vm.prank(bob);
@@ -541,11 +546,11 @@ contract PoolExitsTest is PoolFixture {
         assertLt(used, FORCED_GAS_CAP_AT_1000_KEYS);
     }
 
-    /// @dev MAX_VETTED_KEY_LIMIT (1 500) keeps the worst case under half the EIP-7825
+    /// @dev MAX_VETTED_KEY_LIMIT (1 500) keeps the worst case under 60 % of the EIP-7825
     ///      transaction gas cap (2^24), the binding limit on a chain with Osaka active.
     function test_forced_gasAtVettedKeyCeiling() public {
-        uint256 used = _forcedGasWorstCase(1500);
+        uint256 used = _forcedGasWorstCase(1499); // 1 500 slots, the most a pool can have
         console.log("triggerForcedExits gas, 1500 keys scanned:", used);
-        assertLt(used, TX_GAS_CAP / 2);
+        assertLt(used, TX_GAS_CAP * 60 / 100);
     }
 }
