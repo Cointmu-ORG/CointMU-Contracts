@@ -330,6 +330,8 @@ interface IStakingPool {
     error NoPendingCommission();
     /// @notice The pending commission change cannot apply before `eta`.
     error CommissionTimelockActive(uint64 eta);
+    /// @notice The increase was not applied within 14 days of its eta; propose it again.
+    error CommissionProposalExpired(uint256 expiredAt);
     /// @notice A key was not 48 bytes or a signature was not 96 bytes.
     error InvalidKeyData(uint256 index);
     /// @notice The pubkey was already added to this pool.
@@ -444,7 +446,8 @@ interface IStakingPool {
     ///         `commissionTimelock()` via `applyCommission`.
     function proposeCommission(uint16 newBps) external;
 
-    /// @notice Applies a pending commission increase once its eta has passed. Anyone can call.
+    /// @notice Applies a pending commission increase, from its eta until 14 days later. Anyone can
+    ///         call.
     function applyCommission() external;
 
     // ---------------------------------------------------------------------------------------

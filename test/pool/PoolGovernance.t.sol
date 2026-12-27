@@ -301,4 +301,25 @@ contract PoolGovernanceTest is PoolFixture {
         assertEq(pendingBps, 0);
         assertEq(eta, 0);
     }
+
+    function test_commission_increaseExpiresAfterItsWindow() public {
+        vm.prank(operator);
+        pool.proposeCommission(2000);
+        (, uint64 eta) = pool.pendingCommission();
+        uint256 snapshot = vm.snapshotState();
+        vm.warp(eta + 14 days - 1);
+        pool.applyCommission();
+        assertEq(pool.commissionBps(), 2000);
+
+        vm.revertToState(snapshot);
+        vm.warp(eta + 14 days);
+        vm.expectRevert(abi.encodeWithSelector(IStakingPool.CommissionProposalExpired.selector, eta + 14 days));
+        pool.applyCommission();
+        assertEq(pool.commissionBps(), COMMISSION_BPS);
+
+        vm.prank(operator);
+        pool.proposeCommission(2000); // starts a new timelock
+        (, uint64 newEta) = pool.pendingCommission();
+        assertEq(newEta, block.timestamp + pool.commissionTimelock());
+    }
 }

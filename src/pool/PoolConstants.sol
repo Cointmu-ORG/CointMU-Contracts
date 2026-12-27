@@ -54,6 +54,9 @@ library PoolConstants {
 
     /// @notice Commission cap of every pool (D2).
     uint16 internal constant MAX_COMMISSION_BPS = 2000;
+    /// @notice Time after its eta in which a commission increase can be applied. An older proposal
+    ///         expires: people who deposited since then may not know about it.
+    uint256 internal constant COMMISSION_APPLY_WINDOW = 14 days;
 
     // Role ids for setRole and RoleChanged.
     bytes32 internal constant ROLE_OPERATOR = keccak256("OPERATOR");

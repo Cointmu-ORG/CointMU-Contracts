@@ -961,7 +961,9 @@ Trade-offs against 0x01, the alternative:
 - **Changes:** `proposeCommission(newBps)` by the operator.
   - A decrease applies at once (`CommissionChanged`).
   - An increase waits `commissionTimelock()`: 7 days, at least the worst-case withdrawal time,
-    so users can leave first; devnet: 1 h (D2). Then anyone calls `applyCommission()`.
+    so users can leave first; devnet: 1 h (D2). Then anyone calls `applyCommission()`, within
+    14 days: after that the proposal has expired (`CommissionProposalExpired`) and needs a new one, so an
+    old proposal cannot surprise people who deposited later.
   - The owner can `cancelCommission()`.
   - Replacing the operator cancels a pending increase: the new operator proposes again and waits.
 - **Recipient** (D9): the commission splitter (9.1), for every pool.

@@ -111,6 +111,9 @@ abstract contract PoolGovernance is PoolExits {
         if (eta == 0) revert NoPendingCommission();
         // slither-disable-next-line timestamp (triaged in docs/static-analysis.md)
         if (block.timestamp < eta) revert CommissionTimelockActive(eta);
+        uint256 expiresAt = uint256(eta) + PoolConstants.COMMISSION_APPLY_WINDOW;
+        // slither-disable-next-line timestamp (triaged in docs/static-analysis.md)
+        if (block.timestamp >= expiresAt) revert CommissionProposalExpired(expiresAt);
         _setCommission(l, l.pendingCommissionBps);
     }
 
