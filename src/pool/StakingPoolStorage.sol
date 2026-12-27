@@ -33,6 +33,8 @@ struct ExitClock {
     uint64 stakedAt;
     /// Slot of the last partial withdrawal request; 0 = never (spec 7.1 rule 8).
     uint64 lastPartialSlot;
+    /// Exit requests that a report dropped: forced exits pick the fewest first (spec 7.1 rule 5).
+    uint32 drops;
 }
 
 /// @notice What an account paid for its free shares. Zero for shares minted as commission.

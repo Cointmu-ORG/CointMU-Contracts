@@ -375,9 +375,10 @@ interface IStakingPool {
     /// @notice The call to the EIP-7002 withdrawal request contract failed.
     error ExitRequestFailed(uint256 validatorId);
     /// @notice Forced exits are not allowed now. If the queue is covered or still too young,
-    ///         `eligibleAt` is `forcedExitEligibleAt()`. If every Staked validator is too young
-    ///         or in the partial cooldown, it is the earliest time one becomes selectable (Unix
-    ///         seconds), or 0 if there is no Staked validator.
+    ///         `eligibleAt` is `forcedExitEligibleAt()`. If every Staked validator is too young,
+    ///         or those with the fewest dropped requests are in the partial cooldown, it is the
+    ///         earliest time one becomes selectable (Unix seconds), or 0 if there is no Staked
+    ///         validator.
     error ForcedExitNotAllowed(uint64 eligibleAt);
     /// @notice A partial withdrawal while pending withdrawals exceed the buffer plus exits in
     ///         flight (32 CMU each). The beacon chain ignores a full exit while a partial is

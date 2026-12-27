@@ -39,7 +39,7 @@ contract ForcedExitScenarioTest is ScenarioBase {
         pool.triggerForcedExits{value: EXIT_FEE}(1, EXIT_FEE);
     }
 
-    function test_forcedExit_droppedExitIsPickedAgain() public {
+    function test_forcedExit_droppedExitIsReplacedByAnother() public {
         vm.warp(block.timestamp + pool.forcedExitDelay());
         vm.prank(bob);
         pool.triggerForcedExits{value: EXIT_FEE}(1, EXIT_FEE);
@@ -54,7 +54,8 @@ contract ForcedExitScenarioTest is ScenarioBase {
 
         vm.prank(bob);
         pool.triggerForcedExits{value: EXIT_FEE}(1, EXIT_FEE);
-        assertEq(uint8(_status(0)), uint8(IStakingPool.ValidatorStatus.ExitRequested), "picked again");
+        assertEq(uint8(_status(0)), uint8(IStakingPool.ValidatorStatus.Staked));
+        assertEq(uint8(_status(1)), uint8(IStakingPool.ValidatorStatus.ExitRequested), "another one picked");
         assertEq(WithdrawalRequestsMock(payable(WITHDRAWAL_REQUESTS)).requestCount(), 2);
     }
 }

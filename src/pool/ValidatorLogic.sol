@@ -5,7 +5,7 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IStakingPool} from "../interfaces/IStakingPool.sol";
 import {DepositData, IDepositContract} from "./DepositData.sol";
 import {PoolConstants} from "./PoolConstants.sol";
-import {StakingPoolStorage} from "./StakingPoolStorage.sol";
+import {ExitClock, StakingPoolStorage} from "./StakingPoolStorage.sol";
 import {ValidatorState} from "./ValidatorState.sol";
 
 /// @title ValidatorLogic
@@ -78,7 +78,8 @@ library ValidatorLogic {
             uint256 id = validatorIds[i];
             l.requireStatus(id, IStakingPool.ValidatorStatus.Confirmed);
             l.setStatus(id, IStakingPool.ValidatorStatus.Staked);
-            l.exitClocks[id].stakedAt = uint64(block.timestamp);
+            // A removed key can leave its clock behind in a reused slot.
+            l.exitClocks[id] = ExitClock(uint64(block.timestamp), 0, 0);
             _beaconDeposit(l, depositContract, id, topUpGwei, false);
         }
     }
@@ -142,6 +143,8 @@ library ValidatorLogic {
         }
         for (uint256 i; i < r.droppedExitValidatorIds.length; ++i) {
             uint256 id = r.droppedExitValidatorIds[i];
+            // The beacon chain ignored this request, so forced exits pick validators with fewer drops first.
+            if (all[id].status == IStakingPool.ValidatorStatus.ExitRequested) ++l.exitClocks[id].drops;
             l.setStatus(id, IStakingPool.ValidatorStatus.Staked);
             emit IStakingPool.ValidatorExitDropped(id, all[id].pubkey);
         }

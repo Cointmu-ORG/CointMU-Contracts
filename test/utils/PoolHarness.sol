@@ -173,6 +173,10 @@ contract PoolHarness is StakingPool {
         _layout().exitClocks[validatorId].lastPartialSlot = slot;
     }
 
+    function exposed_setDrops(uint256 validatorId, uint32 drops) external {
+        _layout().exitClocks[validatorId].drops = drops;
+    }
+
     function exposed_minExitAge() external view returns (uint64) {
         return _layout().params.minExitAge;
     }

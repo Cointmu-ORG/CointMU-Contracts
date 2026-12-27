@@ -988,8 +988,15 @@ Rules:
    anyway, the oracle reports the validator in `droppedExitValidatorIds` after
    `EXIT_REQUEST_TIMEOUT`, counted from the first request: a repeat request does not restart it.
    It returns to `Staked`: it no longer counts as an exit in flight, so
-   it counts towards the shortfall again and can be picked again
-   (`test_forced_droppedExitCanBePickedAgain`). The pool does not expire an `ExitRequested`
+   it counts towards the shortfall again. The pool counts the drops of each validator, because the
+   beacon chain may ignore the same one every time. The forced path takes only validators with the fewest drops
+   (`test_forced_picksTheFewestDropsFirst`), so one call may exit fewer than allowed; the next call takes the others.
+   It waits for one of them that is in the partial cooldown, but not for one that is only too young. So every validator
+   gets its turn, however many others never exit. `stake` starts again at 0 drops.
+   The wait is bounded: after `forcedExitDelay`, at most `24.3 + (k - 1) × 36 + 15.4` hours (6 s slots, a value report
+   every 12 h) for `k > 0`, where `k` is the number of requests that the beacon chain ignores first: for each such validator,
+   the drops of the next validator that can exit, plus 1, minus its own drops.
+   Undoing a wrong `Exited` listing adds no drop. The pool does not expire an `ExitRequested`
    validator on its own: on-chain, a slow real exit (exit churn plus 256 epochs to withdrawable)
    looks the same as a dropped one. Only the oracle sees the beacon state (`exit_epoch`), so
    only the oracle reports a drop.
@@ -1006,21 +1013,22 @@ Rules:
    before a shortfall is handled by rules 8 and 9.
 8. **Partial cooldown.** The pool records the slot of each validator's last partial request. For
    `PARTIAL_EXIT_COOLDOWN_SLOTS` after it, the forced path skips that validator and picks
-   another one. The cooldown is a constant: (`MIN_VALIDATOR_WITHDRAWABILITY_DELAY` 256 +
+   another one with as few drops, or waits if there is none (rule 5). The cooldown is a constant: (`MIN_VALIDATOR_WITHDRAWABILITY_DELAY` 256 +
    exit-epoch lookahead 5 + margin 27) epochs × 32 slots = **9 216 slots** (15.4 h at 6 s
    slots). It is not a parameter, because it follows beacon constants that are fixed per chain.
    A partial can stay pending longer when the exit churn is congested; the dropped-exit path
-   (rule 5) is the fallback for that. If every candidate is too young or still cooling down,
+   (rule 5) is the fallback for that. If every candidate is too young, or those with the fewest drops are still cooling down,
    `triggerForcedExits` reverts `ForcedExitNotAllowed(eligibleAt)`, with `eligibleAt` the
    earliest time (Unix seconds) one of them becomes selectable, or 0 if there is no `Staked`
-   validator.
+   validator. After the owner raises `MIN_EXIT_AGE` the time can be too early; then call again.
    An operator can request a partial just before a timelocked exit by the owner, and the beacon chain then ignores
    that exit. So the owner replaces the operator first, and runs the exits at least 9 216 slots later, as a separate operation.
 9. **Only a request that can work counts.** `requestValidatorExits` sends the request for every listed
    validator, but the validator becomes `ExitRequested`, and counts as 32 CMU on its way, only if it
-   passes the two checks of rule 5. Otherwise it stays `Staked`: the forced path can pick it once it is
+   passes the two checks of rule 5 and no report has dropped its exit before. Otherwise it stays `Staked`: the forced path can pick it once it is
    ready, and partials stay refused while the queue is uncovered. If the beacon chain does act on such a
-   request, the oracle reports the validator as exited from `Staked`.
+   request, the oracle reports the validator as exited from `Staked`. Until then `forcedExitCount()` does not see
+   that exit, so the forced path can exit one more validator than needed. That costs rewards, not principal.
 10. **An `Exited` validator can be requested again.** Its status does not change. So a batch prepared in
     the timelock does not revert because one validator exited first, and the owner or operator can still
     exit a validator that a report listed as exited by mistake.
@@ -1186,9 +1194,9 @@ Defences:
    This bounds both the 1 CMU exposure and bad keys. It also bounds the forced-exit scan
    (7.1), so `setParameter` and `initialize` refuse more than **1 500** keys
    (`MAX_VETTED_KEY_LIMIT`), and `addValidators` refuses more than 1 500 slots, `Exited` keys included. The worst-case `triggerForcedExits` (every key but the last in
-   the partial cooldown) costs about 6 000 gas per key: 6 078 282 gas at 1 000 keys and 9 011 737 gas at 1 500 keys. With Osaka the binding limit is
+   the partial cooldown) costs about 6 000 gas per key: 6 329 388 gas at 1 000 keys and 9 395 298 gas at 1 500 keys. With a different number of drops for each key it is 9 458 183 gas at 1 500 keys. With Osaka the binding limit is
    the EIP-7825 transaction gas cap, 2^24 = 16 777 216, which is below the block gas limit
-   (devnet 60M; mainnet genesis 30M). At 1 500 keys the worst case is 54 % of the
+   (devnet 60M; mainnet genesis 30M). At 1 500 keys the worst case is 56 % of the
    transaction cap, which leaves room for gas repricing.
 
 An invalid BLS signature on the pre-deposit also loses 1 CMU: the beacon chain skips the deposit.
@@ -1391,7 +1399,7 @@ table are the same party.
 | Anyone | Reenter through a `claim` payout or a fee refund | Double payout | Checks-effects-interactions plus a transient lock (12.2) | None known |
 | Operator | Front-run their own key with foreign credentials | Steal the pre-deposit | 1 CMU pre-deposit, confirmation before staking, vetted key limit (10.1) | 1 CMU per key (D8). Trust in the oracle's confirmation until proofs (D15) |
 | Operator | Go offline, refuse to exit | Penalties; withdrawals stall | Forced exits by anyone; the owner can exit validators and replace the operator | Penalties until the exits complete |
-| Operator | Pending partial withdrawals so that exits are ignored, keeping forced exits off | Withdrawals stall | No partials while the queue is uncovered (7.1 rule 7); the forced path skips validators in the partial cooldown (rule 8) | If every validator is cooling down, forced exits wait up to `PARTIAL_EXIT_COOLDOWN_SLOTS` (about 15 h on the devnet). An operator exit on a cooling validator does not count as in flight (rule 9) |
+| Operator | Pending partial withdrawals so that exits are ignored, keeping forced exits off | Withdrawals stall | No partials while the queue is uncovered (7.1 rule 7); the forced path skips validators in the partial cooldown (rule 8) | If every validator with the fewest drops is cooling down, forced exits wait up to `PARTIAL_EXIT_COOLDOWN_SLOTS` (about 15 h on the devnet), and again after each dropped request; the total is bounded (7.1 rule 5). An operator exit on a cooling validator does not count as in flight (rule 9) |
 | Operator | Redirect fee-recipient rewards | Users lose EL rewards | Oracle flags it (D10) | Not enforceable on-chain |
 | Operator | Raise commission | Takes more of the rewards | Cap, timelock, owner can cancel (9) | Up to the cap |
 | Oracle quorum | Misreport within the bounds, every frame | Mispricing that adds up, downwards by up to 5 % of the pool per frame. While most shares wait in the queue, the free shares bear a loss first, so their price can fall by more without a hold. Commission is taken on a false rise, at most 20 % of the rise that the bound allows | Monitoring, guardian pauses reports, owner replaces the oracle | Up to the bound per frame until noticed; proofs reduce it (D15) |
