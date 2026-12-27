@@ -641,4 +641,5 @@ must sit on the pinned genesis' 6 s slot grid) after the fresh review.
 2. PR 1 (Tasks 1–7) → review → merge.
 3. PR 2 (Tasks 8–9), PR 3 (Tasks 10–11), PR 4 (Task 12), each after the previous one merged.
 4. Running the deploy script: a separate task, after a maintainer ACC (phase N on the devnet is done).
-5. An external audit before any non-devnet deployment.
+5. Before any non-devnet deployment: the AI and tool review with its exit criteria (spec D18, changed
+   2026-12-27; before that, an external audit). The contracts stay marked as unaudited.

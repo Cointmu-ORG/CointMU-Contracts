@@ -7,7 +7,7 @@
 | Interfaces | [`src/interfaces/IStakingPool.sol`](../src/interfaces/IStakingPool.sol), [`src/interfaces/IStakingPoolRegistry.sol`](../src/interfaces/IStakingPoolRegistry.sol), [`src/interfaces/ICommissionSplitter.sol`](../src/interfaces/ICommissionSplitter.sol) |
 | Compiler | solc `0.8.39`, `evm_version = "osaka"` (see [Compiler](#16-compiler-and-evm-version)) |
 | Test chain | CointMU PoS devnet, chain `19129`, Fulu/Osaka (Fusaka) from genesis |
-| Decisions | [Section 15](#15-decisions) (D1 to D17), decided by the maintainers on 2026-12-06 |
+| Decisions | [Section 15](#15-decisions) (D1 to D18), decided by the maintainers on 2026-12-06 (D18 on 2026-12-27) |
 
 ## 1. Summary
 
@@ -1358,6 +1358,7 @@ Decided by the maintainers on **2026-12-06**.
 | D15 | Proofs against beacon roots (EIP-4788) | v1: oracle plus bounds. v1.1: credential and slashed/exit proofs. Optimistic balance challenges are decided after v1 | Section 5.7: less trust, against gas, fork maintenance and prover infrastructure |
 | D16 | Fee reimbursement for forced exits | None: the caller pays from `msg.value` | A reimbursement would open a drain path on the pool |
 | D17 | Who confirms a held report | The guardian (2-of-3 maintainers multisig), together with the oracle quorum that submitted it. The timelocked owner can also confirm after its delay. A held loss also applies after a confirming report | A real loss does not freeze finalization for the timelock delay; a fake one needs the oracle quorum and the guardian to collude (for now both are the maintainers, 5.4) |
+| D18 | Review before the first launch | **Decided 2026-12-27:** no external audit for a limited first launch, because there is no budget for one. An AI and tool review replaces it: static analysis, long fuzzing and independent review passes, with exit criteria for findings, fuzzing time, a devnet trial and low starting limits. The contracts stay marked as unaudited | This finds less than an external audit, so the starting limits must keep a total loss affordable |
 
 ## 16. Compiler and EVM version
 
