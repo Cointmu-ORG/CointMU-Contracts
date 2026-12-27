@@ -93,9 +93,17 @@ contract DeployTest is ScenarioBase {
         vm.chainId(MAINNET);
         DeployConfig memory cfg = _deployer();
         cfg.timelockDelay = 7 days;
+        cfg.defaults.commissionTimelock = 14 days;
         _setStakeAndBound(cfg, 2048e9, 110_000);
+        _installSafes();
         Deployment memory mainnet = this.deployExternal(cfg);
         assertEq(mainnet.timelock.getMinDelay(), 7 days);
+    }
+
+    /// @dev Chain 1912 needs contract code at the proposer and the guardian.
+    function _installSafes() internal {
+        vm.etch(proposer, hex"00");
+        vm.etch(guardian, hex"00");
     }
 
     function test_devnet_oneHourDelayAllowed() public {

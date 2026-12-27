@@ -512,6 +512,30 @@ Each request also raises the limit to the price before the report plus what the 
 over the shares that stay. So a large deposit that leaves soon does not hold back the rewards of the others. A confirmed held
 report never raises the price: if leavers gave up more than the loss during the hold, the rest waits for the next value report.
 
+**Chain 1912 refuses devnet settings.** There `DeployStaking` also reverts unless all of these hold:
+
+| Setting | Chain 1912 | Error |
+|---|---|---|
+| Timelock delay | 7 days (D4). A longer one would outlast the 10-day loss series (5.5) | `TimelockDelayTooShort`, `ValueNotAllowed` |
+| Oracle | A committee of at least 3 members, never a single address (D3). `OracleCommittee` itself requires a quorum above half, so at least 2, and distinct, non-zero members | `CommitteeTooSmall` |
+| Proposer and guardian | Contract code at both: a Safe (D4). An EOA is refused, also one with an EIP-7702 delegation. The script cannot check the Safe's own threshold | `NotAContract` |
+| Genesis time | Not zero, not in the future, and the block time is a whole number of slots after it | `InvalidGenesisTime` |
+| `seedAssets` | 1 CMU (D13) | `ValueNotAllowed` |
+| `commissionTimelock` | At least 14 days (D2) | `ValueNotAllowed` |
+| `forcedExitDelay` | 3 days (D13) | `ValueNotAllowed` |
+| `maxLossBps` | 1 to 500 (D13) | `ValueNotAllowed` |
+| `maxReportGap` | 7 days (D13) | `ValueNotAllowed` |
+| `vettedKeyLimit`, `bufferTargetBps`, `maxRewardAprBps` | What `createPool` accepts | `ValueNotAllowed` |
+| `lossConfirmSlots` | At least 2 frames, 14 400 slots (D13) | `ValueNotAllowed` |
+| `minExitAge` | (16 + 256) epochs at the chain's slot time (D13): activation, then the exit rule of section 7 | `ValueNotAllowed` |
+| `exitRequestTimeout` | (5 + 225) epochs at the chain's slot time (D13): the expected exit epoch, then one frame | `ValueNotAllowed` |
+
+The three exit timings must match exactly. A shorter one breaks a rule of section 7. A longer one makes
+users wait longer before they can force an exit. If D13 changes, the limits in `DeployStaking` change
+with it. They apply to the deployment only: the owner can still change parameters through the timelock.
+The script cannot tell whether `depositContract` and `secondsPerSlot` are the chain's own: compare both with the
+chain's config by hand.
+
 **Monitoring.** Watch `unrecognisedAssets` in `ReportApplied` in both directions. A rise is a
 top-up, a false report, or a bound that is too low. A fall is either normal recognition or a loss,
 and a loss it absorbs holds nothing and leaves `rewards` at zero or above. So alert when `rewards`
@@ -1040,8 +1064,9 @@ Trade-offs against 0x01, the alternative:
   constant: 2000 = 20 % (D2).
 - **Changes:** `proposeCommission(newBps)` by the operator.
   - A decrease applies at once (`CommissionChanged`).
-  - An increase waits `commissionTimelock()`: 7 days, at least the worst-case withdrawal time,
-    so users can leave first; devnet: 1 h (D2). Then anyone calls `applyCommission()`, within
+  - An increase waits `commissionTimelock()`: 14 days, more than the worst-case withdrawal time,
+    so users can leave first, and 7 days more than the timelock, so the owner has 7 days to schedule
+    `cancelCommission()`; devnet: 1 h (D2). Then anyone calls `applyCommission()`, within
     14 days: after that the proposal has expired (`CommissionProposalExpired`) and needs a new one, so an
     old proposal cannot surprise people who deposited later.
   - The owner can `cancelCommission()`.
@@ -1460,7 +1485,7 @@ Decided by the maintainers on **2026-12-06**.
 | # | Decision | Decided | Why it matters |
 |---|---|---|---|
 | D1 | Minimum deposit | 1 CMU (parameter `MIN_DEPOSIT`) | Dust and rounding; a lower value costs nothing on-chain |
-| D2 | Commission cap, timelock and default | Cap 2000 bps (immutable per pool); increase timelock 7 days (devnet 1 h); default commission 1000 bps (10 %) | Cap bounds operator greed; timelock lets users exit first |
+| D2 | Commission cap, timelock and default | Cap 2000 bps (immutable per pool); increase timelock 14 days (devnet 1 h; 7 days until 2026-12-27); default commission 1000 bps (10 %) | Cap bounds operator greed; timelock lets users exit first |
 | D3 | Oracle model | v1: 3-of-5 committee independent of the operators, plus bounds; devnet: one EOA. **Interim (2026-12-25):** the maintainers run every member, 2-of-3 until five servers exist, then 3-of-5; independent members come later (5.4). v1.1 adds EIP-4788 credential proofs | Main trust assumption of the pool (section 5.4). Residual risk: a silent oracle stalls finalization |
 | D4 | Upgradeability and governance | BeaconProxy + UpgradeableBeacon; owner = StakingTimelock (a TimelockController) with a delay of at least 7 days; proposer and executor = 2-of-3 maintainers multisig; guardian = canceller, replaceable without its consent (12.3) | Credentials bind the address forever (section 12.3) |
 | D5 | Credentials | 0x02, staking 32 CMU per validator | Partial withdrawals and compounding vs automatic skims (section 8) |

@@ -41,10 +41,6 @@ contract DeployDevnet is Script {
     uint256 public constant TIMELOCK_DELAY = 1 hours;
     /// D13: every pool is seeded with 1 CMU.
     uint256 public constant SEED_ASSETS = 1 ether;
-    uint64 internal constant EPOCH_SECONDS = PoolConstants.SLOTS_PER_EPOCH * SECONDS_PER_SLOT;
-    uint64 internal constant FRAME_EPOCHS = PoolConstants.FRAME_SLOTS / PoolConstants.SLOTS_PER_EPOCH;
-    /// Plan A5: MIN_EXIT_AGE is activation (~16 epochs) plus the 256-epoch withdrawability delay.
-    uint64 internal constant ACTIVATION_EPOCHS = 16;
 
     error WrongChain(uint256 chainId);
     error ZeroGenesisTime();
@@ -158,8 +154,8 @@ contract DeployDevnet is Script {
             maxLossBps: 500,
             maxReportGap: 7 days,
             lossConfirmSlots: 2 * PoolConstants.FRAME_SLOTS,
-            minExitAge: (PoolConstants.MIN_VALIDATOR_WITHDRAWABILITY_DELAY_EPOCHS + ACTIVATION_EPOCHS) * EPOCH_SECONDS,
-            exitRequestTimeout: (PoolConstants.EXIT_EPOCH_LOOKAHEAD_EPOCHS + FRAME_EPOCHS) * EPOCH_SECONDS
+            minExitAge: DeployStaking.minExitAge(SECONDS_PER_SLOT),
+            exitRequestTimeout: DeployStaking.exitRequestTimeout(SECONDS_PER_SLOT)
         });
     }
 }

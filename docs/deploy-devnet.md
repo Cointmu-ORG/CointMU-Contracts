@@ -28,8 +28,8 @@ No pool is created. The first pool goes through the timelock afterwards (see bel
 - The addresses, all non-zero, on the devnet:
   - the 2-of-3 maintainers multisig (proposer, executor, canceller, every pool's guardian).
     **On the devnet only**, `DEVNET_MULTISIG` may be an EOA: the script does not require code
-    at it. Any non-devnet deploy script (chain 1912 included) must require contract code at the
-    multisig address, a 2-of-3 Safe (D4), and refuse an EOA;
+    at it. On chain 1912 `DeployStaking` requires contract code there and refuses an EOA (spec 5.5).
+    It must be a 2-of-3 Safe (D4). Any other non-devnet deploy script must check this too;
   - the team treasury (the splitter's first treasury, D9);
   - the devnet oracle EOA (D3).
 
@@ -79,7 +79,9 @@ beacon node must be checked by hand.
       **Before any chain 1912 deploy, re-check these values against chain 1912's beacon
       config.** They are compiled into the pool and its libraries. Also set `maxRewardAprBps` from
       the stake expected there (spec 5.5): `DeployStaking` refuses a chain 1912 deployment without
-      `expectedStakeGwei`, or with a bound that does not fit it.
+      `expectedStakeGwei`, or with a bound that does not fit it. It also refuses the devnet's
+      settings there: the single-address oracle, the one-hour delays and exit timings for another
+      slot time (the full list is in spec 5.5).
 - [ ] `forge test` passes on the commit you deploy, including `test/script/DeployDevnet.t.sol`.
 
 ## The command
