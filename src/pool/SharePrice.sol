@@ -110,6 +110,7 @@ library SharePrice {
         Totals memory t = load(l);
         l.priceLimitBase = priceCeil(t);
         l.priceLimitRise = maxEarned(l, elapsed);
+        l.stakeCap = _stake(l) + l.priceLimitRise;
         uint256 limit = l.priceLimitBase + _perFreeShare(t, rise);
         // While tickets share a loss the quote is too low (see coversTickets), and finalizing them corrects it.
         l.priceLimit = coversTickets(l, t) ? limit : Math.max(limit, l.priceLimit);
@@ -148,8 +149,10 @@ library SharePrice {
     function _stake(StakingPoolStorage.Layout storage l) private view returns (uint256) {
         uint256 principal = (uint256(l.stakedValidators) + l.exitingValidators) * PoolConstants.STAKE_PER_VALIDATOR_GWEI
             * PoolConstants.WEI_PER_GWEI;
-        // 0x02 validators compound, so what the pool holds outside the buffer can be more.
-        return Math.max(principal, Math.saturatingSub(totalAssets(l), l.accountedBalance - l.reservedAssets));
+        // 0x02 validators compound, so what the pool holds outside the buffer can be more. The cap leaves
+        // out a rise that only a large deposit in the buffer made possible.
+        uint256 outside = Math.saturatingSub(totalAssets(l), l.accountedBalance - l.reservedAssets);
+        return Math.max(principal, Math.min(outside, l.stakeCap));
     }
 
     function _freeAssets(Totals memory t) private pure returns (uint256) {

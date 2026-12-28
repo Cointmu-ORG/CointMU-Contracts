@@ -81,6 +81,24 @@ contract SharePriceTest is PoolFixture {
         assertApproxEqAbs(pool.convertToAssets(pool.sharesOf(alice)), 99 ether + limit * 99 / 100, 1e10);
     }
 
+    /// @dev A large deposit in the buffer allows a larger rise, but that rise is not stake: when the
+    ///      deposit leaves, the price of the others rises by what 10 validators can earn.
+    function test_stake_growsByNoMoreThanItCanEarn() public {
+        _stake10();
+        _requestAll(bob);
+        address carol = makeAddr("carol");
+        vm.deal(carol, 1_000_000 ether);
+        _deposit(carol, 1_000_000 ether);
+        _submitGain(1000e9);
+        assertGt(pool.totalAssets(), 1_000_900 ether);
+
+        uint256 price = pool.convertToAssets(SHARES);
+        _submitGain(1000e9);
+        _requestAll(carol);
+        uint256 earned = uint256(322 ether) * 1500 * (1 days) / (10_000 * 365 days); // 320, plus 8 days
+        assertLe(pool.convertToAssets(SHARES) - price, price * earned / 99 ether);
+    }
+
     /// @dev The older ticket gave up rewards, so the pool still covers all tickets together, but not
     ///      the newer one.
     function test_deposit_waitsWhileOnlyTheNewerTicketSharesALoss() public {

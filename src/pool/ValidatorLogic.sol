@@ -205,6 +205,7 @@ library ValidatorLogic {
         uint256 value = uint256(amountGwei) * PoolConstants.WEI_PER_GWEI;
         l.accountedBalance -= value;
         l.totalDepositedGwei += amountGwei;
+        l.stakeCap += value;
         v.depositedGwei += amountGwei;
 
         bytes memory pubkey = v.pubkey;
