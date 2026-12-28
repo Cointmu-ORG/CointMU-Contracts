@@ -64,15 +64,20 @@ contract SharePriceTest is PoolFixture {
         assertApproxEqAbs(pool.poolSummary().unrecognisedAssets, 50 ether - limit, 1);
     }
 
-    /// @dev Tickets that wait for validators still earn, for the free shares: nothing is put off.
-    function test_riseBound_countsTicketsThatWaitForValidators() public {
+    /// @dev Tickets that wait for validators still earn, for the free shares: the bound is that of the
+    ///      stake. A ticket that waits in the buffer does not add to it.
+    function test_riseBound_isThatOfTheStakeWhileTicketsWait() public {
         _stake10();
         _requestAll(bob);
+        address carol = makeAddr("carol");
+        vm.deal(carol, 1000 ether);
+        _deposit(carol, 1000 ether);
+        _requestAll(carol);
         IStakingPool.OracleReport memory r = _reportAfter(1 days);
-        uint256 limit = uint256(420 ether) * 1500 * (7 days) / (10_000 * 365 days); // 100 free + 320 staked
-        r.clBalanceGwei += uint64(limit / 1e9);
+        uint256 limit = uint256(320 ether) * 1500 * (7 days) / (10_000 * 365 days); // 320 staked, 100 free
+        r.clBalanceGwei += uint64(limit / 1e9) + 1e9;
         _submit(r);
-        assertEq(pool.poolSummary().unrecognisedAssets, 0);
+        assertApproxEqAbs(pool.poolSummary().unrecognisedAssets, 1 ether, 1e9);
         assertApproxEqAbs(pool.convertToAssets(pool.sharesOf(alice)), 99 ether + limit * 99 / 100, 1e10);
     }
 

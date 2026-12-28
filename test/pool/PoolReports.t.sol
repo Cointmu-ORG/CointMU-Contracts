@@ -190,7 +190,7 @@ contract PoolReportsTest is PoolFixture {
         vm.prank(alice);
         uint256 ticket = pool.requestWithdraw(shares / 100);
         uint256 pre = pool.totalAssets();
-        uint256 limit = _maxRise(pre, 1 days); // the ticket waits for validators, so it counts
+        uint256 limit = _maxRise(pre - pool.exposed_pendingWithdrawalAssets(), 1 days); // the free shares, more than the stake
         pool.exposed_setCommissionBps(0);
 
         IStakingPool.OracleReport memory r = _reportAfter(1 days);

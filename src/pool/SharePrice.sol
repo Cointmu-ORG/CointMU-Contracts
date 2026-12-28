@@ -87,13 +87,14 @@ library SharePrice {
     }
 
     /// @notice Largest rise a report may recognise after `elapsed` seconds (spec 5.5).
-    /// @dev The bound is a share of the value that can earn: that of the free shares, plus the
-    ///      tickets that wait for validators. CMU that only waits in the buffer to be paid out earns
-    ///      nothing. Counting it would let one large ticket lift the price of the other shares.
+    /// @dev While tickets wait, the bound is a share of the free shares' value, or of the stake if
+    ///      that is more: the stake of tickets that wait for validators still earns. CMU that only
+    ///      waits in the buffer earns nothing. Counting it would let one large ticket lift the price
+    ///      of the other shares.
     function maxRise(StakingPoolStorage.Layout storage l, uint256 elapsed) internal view returns (uint256) {
         Totals memory t = load(l);
         uint256 base = t.assets;
-        if (t.pending != 0) base = Math.min(base, _freeAssets(t) + Math.min(t.pending, _stake(l)));
+        if (t.pending != 0) base = Math.min(base, Math.max(_freeAssets(t), _stake(l)));
         return ReportMath.maxRise(base, l.params.maxRewardAprBps, elapsed, l.params.maxReportGap);
     }
 

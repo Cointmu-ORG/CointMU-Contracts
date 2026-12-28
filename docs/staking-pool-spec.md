@@ -499,11 +499,10 @@ chain 1912 yet; one must go through `DeployStaking`. Measure real rewards before
 again as the stake grows.
 
 **The bound while tickets are pending.** Tickets are capped, so a rise goes to the free shares. `base` is the
-value of the free shares plus the tickets that wait for validators:
-`min(pre, free value + min(P, stake))`, with the stake of 4.2. Stake that waits for its exit
-still earns, so an honest report loses nothing. CMU that only waits in the buffer to be paid out earns
-nothing, so a ticket counts at most as much as the stake: otherwise one large ticket could lift the price of the others many times the bound. The stake can back the free
-shares and the tickets at once, so while tickets wait `base` can be up to twice what earns, never more.
+value of the free shares, or the stake of 4.2 if that is more: `min(pre, max(free value, stake))`. Stake that waits
+for its exit still earns, so normal rewards are not put off. CMU that only waits in the buffer to be paid out earns nothing
+and adds nothing: otherwise one large ticket could lift the price of the others above the bound. The cost: a backlog
+of value above the bound is recognised more slowly while tickets wait, and commission shares minted early grow with it.
 
 **Price limit.** Each applied value report also stores the highest price until the next one: the price before it plus
 its maximum rise. A holder who leaves within 7 days of a deposit gives up rewards (6.1), and these
@@ -1407,7 +1406,7 @@ table are the same party.
 | Anyone | Withdrawal-request spam: split a deposit into thousands of small requests ahead of honest ones | Honest tickets behind the spam wait longer for finalization; the oracle pays for more continuations | A report finalizes at most 30 requests (5.3), so its gas stays bounded and every report lands; a partial request is worth at least 0.1 CMU (6.1), so 1 000 requests need 100 CMU; the spammer pays a new ticket's storage per request, and its shares stay escrowed until it claims; FIFO keeps the order fair | Delay only: about one continuation (3 committee votes) per 30 spam requests; no CMU is mispriced |
 | Oracle quorum | Only ever send partial batches: leave some confirmed, invalid, exited or dropped ids out, frame after frame | Confirmed keys wait to be staked (the buffer earns nothing); exited validators still count as `ExitRequested` or `Staked`, so the forced-exit shortfall (7.1) counts their 32 CMU as still coming and forced exits trigger late or pick an exited key (the caller's fee is wasted); dropped exits are not retried | Balances are pool-wide (5.3 snapshot rules), so value stays exact whatever the lists hold; monitors compare each report's lists with the beacon chain; the guardian pauses reports and the owner replaces the oracle | Liveness only, like withholding reports; no CMU is mispriced |
 | Operator | Leave while pre-deposits it front-ran are still in the deposit queue | The leaver skips its part of that loss | The oracle finalizes nothing while such a loss is known (5.8 rule 7) | 1 CMU per key; trust in the oracle |
-| User or oracle quorum | Use one large ticket or a short large deposit to lift the price of other shares above the bound | Leavers overpaid | A ticket counts at most as much as the stake; the price limit holds between value reports (5.5) | At most twice the bound of 5.5 while a large ticket waits |
+| User or oracle quorum | Use one large ticket or a short large deposit to lift the price of other shares above the bound | Leavers overpaid | Tickets do not add to the bound; the price limit holds between value reports (5.5) | The bound of 5.5 per report |
 | Operator with a large depositor | Deposit about the pool's size for one report while few shares are free | Commission is minted at a price that the deposit lowered, and rises when the depositor leaves early | Commission only on what the stake can earn (4.2); the rate is at most 20 % | Commission up to a few times the rate, only while almost all shares wait in the queue; negligible once 10 % are free |
 | Large depositor | Deposit for one report just after a large tip | The rise bound grows with the deposit, the commission cap does not, so part of the tip pays no commission | None: holders do not lose | The operator loses that commission |
 | Anyone | Queue a ticket before a real loss | `deposit` can stay closed after the short tickets are paid, until the ticket that was newest at that time is paid too | Two stored prices stand for the whole queue (4.2); new tickets do not extend it | About one pass of the queue; withdrawals stay open |

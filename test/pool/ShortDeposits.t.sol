@@ -12,6 +12,8 @@ contract ShortDepositsTest is PoolFixture {
     uint32 internal constant MAINNET_APR_BPS = 1500;
     uint256 internal constant VISIT = 1000 ether;
     address internal visitor = makeAddr("visitor");
+    /// Value of the commission shares when they were minted, over all reports.
+    uint256 internal charged;
 
     /// @dev Of 1000 CMU, 950 wait for validators to exit.
     function _setUpWaitingStake(uint32 aprBps, uint16 commissionBps) internal returns (uint256 id) {
@@ -22,7 +24,7 @@ contract ShortDepositsTest is PoolFixture {
         _report(0, 0, 0);
         _stake(30);
         id = _requestAll(alice);
-        vm.deal(visitor, 4 * VISIT);
+        vm.deal(visitor, 8 * VISIT);
     }
 
     function _setParams(uint32 aprBps, uint16 commissionBps) internal {
@@ -57,13 +59,21 @@ contract ShortDepositsTest is PoolFixture {
         r.elReceivedWei = income;
         r.clBalanceGwei += uint64(rewards / 1 gwei);
         r.finalizeUpToRequestId = id;
+        _submitAndCount(r);
+    }
+
+    function _submitAndCount(IStakingPool.OracleReport memory r) internal {
+        uint256 owned = pool.sharesOf(recipient);
         _submit(r);
+        charged += pool.convertToAssets(pool.sharesOf(recipient) - owned);
     }
 
     /// @dev Each day the visitor deposits, a report lands, and it requests everything back.
-    function _visitDaily(uint256 numDays, uint256 id, uint256 dailyRewards, uint256 firstIncome) internal {
+    function _visitDaily(uint256 visit, uint256 numDays, uint256 id, uint256 dailyRewards, uint256 firstIncome)
+        internal
+    {
         for (uint256 i; i < numDays; ++i) {
-            _deposit(visitor, VISIT);
+            _deposit(visitor, visit);
             _report(dailyRewards, i == 0 ? firstIncome : 0, id);
             if (i > 0) {
                 vm.prank(visitor);
@@ -75,20 +85,30 @@ contract ShortDepositsTest is PoolFixture {
         IStakingPool.OracleReport memory r = _reportAfter(1 days);
         vm.deal(address(pool), address(pool).balance + cl);
         (r.elReceivedWei, r.clBalanceGwei, r.finalizeUpToRequestId) = (cl, 0, id);
-        _submit(r);
+        _submitAndCount(r);
     }
 
     function test_commission_onceOnValueThatLeaversGiveBack() public {
         uint256 id = _setUpWaitingStake(HIGH_APR_BPS, 1000);
-        _visitDaily(14, id, 0, 50 ether);
+        _visitDaily(2 * VISIT, 14, id, 0, 50 ether);
         uint256 commission = pool.convertToAssets(pool.sharesOf(recipient));
         assertGt(commission, 4 ether, "10 % of 50 CMU, less what still waits");
         assertLt(commission, 6 ether, "10 % of 50 CMU, plus growth of the shares");
     }
 
+    /// @dev A deposit about as large as the stake: the first commission shares grow while the rest of
+    ///      the 50 CMU waits to be recognised, but the charge itself stays 10 %.
+    function test_commission_chargedOnceWhileValueWaits() public {
+        uint256 id = _setUpWaitingStake(HIGH_APR_BPS, 1000);
+        _visitDaily(VISIT, 14, id, 0, 50 ether);
+        assertGt(charged, 4 ether, "10 % of 50 CMU, less what still waits");
+        assertLe(charged, 5 ether, "10 % of 50 CMU");
+        assertLt(pool.convertToAssets(pool.sharesOf(recipient)), 7.5 ether, "with growth of the shares");
+    }
+
     function test_rewards_reachHoldersWhileLargeDepositsComeAndGo() public {
         uint256 id = _setUpWaitingStake(MAINNET_APR_BPS, 0);
-        _visitDaily(28, id, 0.26 ether, 0);
+        _visitDaily(VISIT, 28, id, 0.26 ether, 0);
         assertApproxEqAbs(pool.poolSummary().unrecognisedAssets, 0, 1e9);
         uint256 kept = pool.convertToAssets(pool.sharesOf(bob) + pool.deadShares());
         assertApproxEqAbs(kept, 50 ether + 28 * 0.26 ether, 1e9);
