@@ -146,13 +146,13 @@ library SharePrice {
         return Math.mulDiv(assets, PoolConstants.PRICE_LIMIT_SCALE, freeShares, Math.Rounding.Ceil);
     }
 
+    /// @dev What the validators hold, also the part that is not in the price yet. `stakeCap` leaves out a
+    ///      rise that only a large deposit in the buffer made possible. The validator counts play no
+    ///      part: they come from the oracle's lists.
     function _stake(StakingPoolStorage.Layout storage l) private view returns (uint256) {
-        uint256 principal = (uint256(l.stakedValidators) + l.exitingValidators) * PoolConstants.STAKE_PER_VALIDATOR_GWEI
-            * PoolConstants.WEI_PER_GWEI;
-        // 0x02 validators compound, so what the pool holds outside the buffer can be more. The cap leaves
-        // out a rise that only a large deposit in the buffer made possible.
-        uint256 outside = Math.saturatingSub(totalAssets(l), l.accountedBalance - l.reservedAssets);
-        return Math.max(principal, Math.min(outside, l.stakeCap));
+        uint256 value =
+            (uint256(l.clBalanceGwei) + l.totalDepositedGwei - l.clProcessedDepositsGwei) * PoolConstants.WEI_PER_GWEI;
+        return Math.min(value, l.stakeCap);
     }
 
     function _freeAssets(Totals memory t) private pure returns (uint256) {

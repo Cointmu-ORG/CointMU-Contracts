@@ -154,7 +154,7 @@ abstract contract StakingPoolStorage is IStakingPool {
         uint256 highTicketId;
         /// The same for the tickets after `highTicketId`.
         uint256 nextHighTicketPrice;
-        /// Most value outside the buffer that counts as stake: every deposit to a validator, and at each
+        /// Most validator value that counts as stake: every deposit to a validator, and at each
         /// value report the stake plus what it could earn.
         uint256 stakeCap;
         // Last on purpose: PoolDefaults may grow at its end only while no field follows it.

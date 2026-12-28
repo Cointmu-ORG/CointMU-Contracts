@@ -99,6 +99,59 @@ contract SharePriceTest is PoolFixture {
         assertLe(pool.convertToAssets(SHARES) - price, price * earned / 99 ether);
     }
 
+    /// @dev CMU sent to the pool is not in the price at once, but it does not lower the stake either.
+    function test_stake_isNotLoweredByAGift() public {
+        _stake10();
+        _requestAll(bob);
+        pool.exposed_setClBalanceGwei(960e9); // compounded to three times the deposits
+        uint256 capBefore = pool.exposed_stakeCap();
+        IStakingPool.OracleReport memory r = _reportAfter(1 days);
+        vm.deal(address(pool), address(pool).balance + 900 ether);
+        r.elReceivedWei = 900 ether;
+        _submit(r);
+        assertGt(pool.poolSummary().unrecognisedAssets, 890 ether);
+        _submitGain(0);
+        assertGe(pool.exposed_stakeCap(), capBefore);
+    }
+
+    /// @dev The counts come from the oracle's lists, so they do not move the bound.
+    function test_stake_doesNotFollowTheValidatorCounts() public {
+        _stake10();
+        _requestAll(bob);
+        pool.exposed_setStakedValidators(1000);
+        IStakingPool.OracleReport memory r = _reportAfter(1 days);
+        uint256 limit = uint256(320 ether) * 1500 * (7 days) / (10_000 * 365 days);
+        r.clBalanceGwei += 100e9;
+        _submit(r);
+        assertApproxEqAbs(pool.poolSummary().unrecognisedAssets, 100 ether - limit, 1);
+    }
+
+    /// @dev Real deposits: each one adds to the cap, and a report adds what the stake can earn.
+    function test_stakeCap_isDepositsPlusWhatTheyCanEarn() public {
+        (bytes[] memory pubkeys, bytes[] memory signatures) = _keys(2, 1);
+        uint256[] memory ids = new uint256[](2);
+        ids[1] = 1;
+        vm.startPrank(operator);
+        pool.addValidators(pubkeys, signatures);
+        pool.predeposit(ids);
+        vm.stopPrank();
+        assertEq(pool.exposed_stakeCap(), 2 ether);
+
+        IStakingPool.OracleReport memory r = _reportAfter(1 days);
+        r.clBalanceGwei = 2e9;
+        r.clProcessedDepositsGwei = 2e9;
+        r.confirmedValidatorIds = ids;
+        _submit(r);
+        uint256 cap = 2 ether + uint256(2 ether) * 1500 * (7 days) / (10_000 * 365 days);
+        assertEq(pool.exposed_stakeCap(), cap);
+
+        vm.prank(operator);
+        pool.stake(ids);
+        assertEq(pool.exposed_stakeCap(), cap + 62 ether);
+        _submitGain(0);
+        assertEq(pool.exposed_stakeCap(), 64 ether + uint256(64 ether) * 1500 * (1 days) / (10_000 * 365 days));
+    }
+
     /// @dev The older ticket gave up rewards, so the pool still covers all tickets together, but not
     ///      the newer one.
     function test_deposit_waitsWhileOnlyTheNewerTicketSharesALoss() public {

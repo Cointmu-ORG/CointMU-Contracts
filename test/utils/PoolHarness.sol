@@ -54,6 +54,7 @@ contract PoolHarness is StakingPool {
     function exposed_setClBalanceGwei(uint64 gwei_) external {
         SharePrice.setLimit(_layout(), 0, 0); // the price before a loss stays the limit, as in a report
         _layout().clBalanceGwei = gwei_;
+        _layout().stakeCap = uint256(gwei_) * 1e9; // all of it counts as stake
         if (SharePrice.coversTickets(_layout(), SharePrice.load(_layout()))) SharePrice.setLimit(_layout(), 0, 0);
     }
 
@@ -83,7 +84,12 @@ contract PoolHarness is StakingPool {
     function exposed_moveBufferToCl(uint256 amount) external {
         _layout().accountedBalance -= amount;
         _layout().clBalanceGwei += uint64(amount / 1e9);
+        _layout().stakeCap += amount;
         _layout().stakedValidators += uint32(Math.ceilDiv(amount, 32 ether));
+    }
+
+    function exposed_stakeCap() external view returns (uint256) {
+        return _layout().stakeCap;
     }
 
     function exposed_setStakedValidators(uint32 count) external {
