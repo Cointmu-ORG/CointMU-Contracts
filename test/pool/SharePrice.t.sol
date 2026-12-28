@@ -126,6 +126,24 @@ contract SharePriceTest is PoolFixture {
         assertApproxEqAbs(pool.poolSummary().unrecognisedAssets, 100 ether - limit, 1);
     }
 
+    /// @dev CMU came back from 9 of 10 validators, but the reports keep their balance. The price follows
+    ///      what is left.
+    function test_riseBound_leavesOutStakeWhoseCmuArrived() public {
+        _stake10();
+        _requestAll(bob);
+        IStakingPool.OracleReport memory r = _reportAfter(1 days);
+        vm.deal(address(pool), address(pool).balance + 288 ether);
+        r.elReceivedWei = 288 ether;
+        _submit(r);
+        uint256 left = 32 ether + uint256(320 ether) * 1500 * (7 days) / (10_000 * 365 days);
+        assertEq(pool.exposed_priceStakeCap(), left);
+
+        uint256 free = pool.totalAssets() - 400 ether;
+        uint256 pre = pool.totalAssets();
+        _submitGain(100e9);
+        assertApproxEqAbs(pool.totalAssets() - pre, free * 1500 * (1 days) / (10_000 * 365 days), 1);
+    }
+
     /// @dev Real deposits: each one adds to the cap, and a report adds what the stake can earn.
     function test_stakeCap_isDepositsPlusWhatTheyCanEarn() public {
         (bytes[] memory pubkeys, bytes[] memory signatures) = _keys(2, 1);
@@ -148,6 +166,7 @@ contract SharePriceTest is PoolFixture {
         vm.prank(operator);
         pool.stake(ids);
         assertEq(pool.exposed_stakeCap(), cap + 62 ether);
+        assertEq(pool.exposed_priceStakeCap(), cap + 62 ether);
         _submitGain(0);
         assertEq(pool.exposed_stakeCap(), 64 ether + uint256(64 ether) * 1500 * (1 days) / (10_000 * 365 days));
     }

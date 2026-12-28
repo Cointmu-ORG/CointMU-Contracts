@@ -157,6 +157,8 @@ abstract contract StakingPoolStorage is IStakingPool {
         /// Most validator value that counts as stake: every deposit to a validator, and at each
         /// value report the stake plus what it could earn.
         uint256 stakeCap;
+        /// The same for the rise of the price. CMU that arrives lowers it, since the validators no longer hold it.
+        uint256 priceStakeCap;
         // Last on purpose: PoolDefaults may grow at its end only while no field follows it.
         PoolDefaults params;
     }

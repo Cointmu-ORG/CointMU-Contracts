@@ -94,7 +94,7 @@ library SharePrice {
     function maxRise(StakingPoolStorage.Layout storage l, uint256 elapsed) internal view returns (uint256) {
         Totals memory t = load(l);
         uint256 base = t.assets;
-        if (t.pending != 0) base = Math.min(base, Math.max(_freeAssets(t), _stake(l)));
+        if (t.pending != 0) base = Math.min(base, Math.max(_freeAssets(t), Math.min(_stake(l), l.priceStakeCap)));
         return ReportMath.maxRise(base, l.params.maxRewardAprBps, elapsed, l.params.maxReportGap);
     }
 
@@ -109,8 +109,11 @@ library SharePrice {
     function setLimit(StakingPoolStorage.Layout storage l, uint256 rise, uint256 elapsed) internal {
         Totals memory t = load(l);
         l.priceLimitBase = priceCeil(t);
-        l.priceLimitRise = maxEarned(l, elapsed);
-        l.stakeCap = _stake(l) + l.priceLimitRise;
+        uint256 stake = _stake(l);
+        uint256 priced = Math.min(stake, l.priceStakeCap);
+        l.priceLimitRise = ReportMath.maxRise(priced, l.params.maxRewardAprBps, elapsed, l.params.maxReportGap);
+        l.stakeCap = stake + maxEarned(l, elapsed);
+        l.priceStakeCap = priced + l.priceLimitRise;
         uint256 limit = l.priceLimitBase + _perFreeShare(t, rise);
         // While tickets share a loss the quote is too low (see coversTickets), and finalizing them corrects it.
         l.priceLimit = coversTickets(l, t) ? limit : Math.max(limit, l.priceLimit);

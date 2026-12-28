@@ -206,6 +206,7 @@ library ValidatorLogic {
         l.accountedBalance -= value;
         l.totalDepositedGwei += amountGwei;
         l.stakeCap += value;
+        l.priceStakeCap += value;
         v.depositedGwei += amountGwei;
 
         bytes memory pubkey = v.pubkey;
