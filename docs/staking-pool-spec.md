@@ -290,6 +290,12 @@ to real time, to within 900 slots. After a gap in reporting the oracle takes a n
 of filling in the missed frames. Votes for a report that got too old are void: the members move to
 a new slot. The limit is a constant, like the frame.
 
+**Snapshot after the last applied report.** `submitReport` also reverts with `StaleReport(refSlot,
+landedSlot)` unless `refSlot` is after the slot of the block that applied the last report
+(`lastReportTimestamp`). An older snapshot still counts CMU as unaccounted that the last report has
+accounted for since. This matters most after `confirmHeldReport`, which can land long after its
+`refSlot`.
+
 **At most 300 ids per report.** The four lists together may hold at most
 `MAX_VALIDATOR_UPDATES_PER_REPORT` = 300 ids; more reverts with
 `ReportOutOfBounds(keccak256("VALIDATOR_COUNT"), count, 300)` before any other list check. One id
@@ -429,7 +435,7 @@ changes:
 
 | Check | Rule |
 |---|---|
-| `refSlot` | `> lastRefSlot`, `<= current slot` and at most `MAX_REPORT_AGE_SLOTS` = 900 slots old (computed from the immutable genesis time and slot length). The age limit applies to `submitReport` only: a held report can be confirmed at any age |
+| `refSlot` | `> lastRefSlot`, after the slot of the block that applied the last report, `<= current slot` and at most `MAX_REPORT_AGE_SLOTS` = 900 slots old (computed from the immutable genesis time and slot length). The age limit applies to `submitReport` only: a held report can be confirmed at any age |
 | `clProcessedDepositsGwei` | Between the previous value and `totalDepositedGwei` |
 | `elReceivedWei` | `<= address(this).balance - accountedBalance` now |
 | Validator ids | Confirmed or invalid: only from `Predeposited`. Exited: only from `Staked` or `ExitRequested` (slashed validators exit without a request). Dropped exit: only from `ExitRequested`, and only `EXIT_REQUEST_TIMEOUT` after the request |
@@ -481,7 +487,7 @@ When a bound is broken:
 | Case | Result | Released by |
 |---|---|---|
 | Rise above the maximum, from EL income, CL balances or both | **Applied up to the maximum.** All of `elReceivedWei` enters the buffer. The excess becomes `unrecognisedAssets`, outside `totalAssets`. Every value report computes it again from the full balances, so later reports recognise it within their own maximum, and a loss uses it up before it touches the price. Continuations leave it alone | Automatic |
-| Drop above the maximum | **Held** (reason `MAX_LOSS`) | Applied automatically by a later report, at least `LOSS_CONFIRM_SLOTS` (D13: 2 frames) after the first held `refSlot`, that still breaks the loss bound and exceeds the loss that opened the window by at most `MAX_LOSS_BPS` of the pool. A larger loss opens a new window. Or the guardian or owner confirms early, or rejects; a rejected loss that keeps being reported applies after 10 days (below) |
+| Drop above the maximum | **Held** (reason `MAX_LOSS`) | Applied automatically by a later report, at least `LOSS_CONFIRM_SLOTS` (D13: 2 frames) after the first held `refSlot`, that still breaks the loss bound and exceeds the loss that opened the window by at most `MAX_LOSS_BPS` of the pool. A larger loss opens a new window, and so does a loss reported more than 3 days after the one before it. Or the guardian or owner confirms early, or rejects; a rejected loss that keeps being reported applies after 10 days (below) |
 
 While a report is held (`poolSummary().isReportHeld`, `heldReport()`):
 
@@ -495,7 +501,8 @@ While a report is held (`poolSummary().isReportHeld`, `heldReport()`):
   - If it passes the bounds, it is applied and the hold clears (the held report was a glitch).
   - If it breaks a bound again, it becomes the held report. The loss window still counts from
     the first held `refSlot`, unless the new loss exceeds the one that opened the window by more
-    than `MAX_LOSS_BPS` of the pool: then a new window opens. A loss that grows that fast every
+    than `MAX_LOSS_BPS` of the pool, or came more than 3 days after the last loss report: then a new
+    window opens. A loss that grows that fast every
     frame waits for the guardian.
 
 **A rejected loss.** A rejection can be wrong, so it settles nothing by itself:
@@ -525,7 +532,7 @@ tickets in the same transaction, at the new price:
 | Next value report | Applies |
 |---|---|
 | No loss above the bound | At once |
-| Same loss, not rejected | After `LOSS_CONFIRM_SLOTS`, or when the guardian or owner confirms |
+| Same loss, not rejected, reports at most 3 days apart | After `LOSS_CONFIRM_SLOTS`, or when the guardian or owner confirms |
 | Same loss, rejected every time | 10 days after the first report |
 | Same loss, rejected, with every guardian pause used | At most about 34 days after the first report |
 | Growing losses, or reports more than 3 days apart | 42 counted days after the first report |
@@ -688,7 +695,7 @@ takes user deposits.** Every member applies the same public rules to the same st
    - `lastValueRefSlot` is the `refSlot` of the last value report, applied or held (5.3). A candidate for a
      continuation stays below `lastValueRefSlot` + 7 200.
    - The snapshot is always later than the block that applied the last report, so the pool's state in it
-     already includes that report.
+     already includes that report. The pool enforces this (5.3): votes for an older snapshot are void.
 6. **Every member builds the same lists.**
    - Each validator gets at most one outcome. A slashed one follows rule 2.
    - **Confirmed** looks at the credentials only. A key that is already exiting or slashed is confirmed too.
