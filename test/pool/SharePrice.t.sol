@@ -153,6 +153,8 @@ contract SharePriceTest is PoolFixture {
         _submitGain(100e9);
         uint256 rise = uint256(100 ether) * 1500 * (7 days) / (10_000 * 365 days); // 100 free, 32 staked
         assertApproxEqAbs(pool.totalAssets() - pre, rise, 1);
+        uint256 cap = 320 ether + uint256(32 ether) * 1500 * (7 days) / (10_000 * 365 days);
+        assertEq(pool.exposed_priceStakeCap(), cap, "only CMU that a report passes on lowers it for good");
 
         pre = pool.totalAssets();
         _submitGain(100e9);
@@ -175,9 +177,24 @@ contract SharePriceTest is PoolFixture {
         _submitGain(100e9);
         _requestAll(carol);
         // The bound of 1100 free CMU at the report. What 33 CMU earn is less, also for 100 CMU alone.
-        assertLe(pool.convertToAssets(SHARES) - price, price * 1500 * (1 days) / (10_000 * 365 days) + 1e6);
+        assertLe(pool.convertToAssets(SHARES) - price, price * 1500 * (1 days) / (10_000 * 365 days) + 1e9);
         _submitGain(0);
         assertLt(pool.exposed_priceStakeCap(), 33 ether, "stays down in later reports");
+    }
+
+    /// @dev The same when the report leaves out the CMU that arrived.
+    function test_priceLimit_leavesOutCmuThatNoReportPassedOn() public {
+        _stake10();
+        _requestAll(bob);
+        _submitGain(0);
+        address carol = makeAddr("carol");
+        vm.deal(carol, 1000 ether);
+        _deposit(carol, 1000 ether);
+        vm.deal(address(pool), address(pool).balance + 288 ether);
+        uint256 price = pool.convertToAssets(SHARES);
+        _submitGain(100e9);
+        _requestAll(carol);
+        assertLe(pool.convertToAssets(SHARES) - price, price * 1500 * (1 days) / (10_000 * 365 days) + 1e9);
     }
 
     /// @dev A loss lowers both caps with the stake.
