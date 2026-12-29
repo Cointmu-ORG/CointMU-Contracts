@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.39;
 
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IStakingPool} from "../interfaces/IStakingPool.sol";
 import {PoolConstants} from "./PoolConstants.sol";
 import {PoolGovernance} from "./PoolGovernance.sol";
+import {CostBasis} from "./StakingPoolStorage.sol";
 
 /// @title PoolViews
 /// @notice One-call views for the app screens and the role, flag and commission getters.
@@ -42,9 +44,13 @@ abstract contract PoolViews is PoolGovernance {
         Layout storage l = _layout();
         p.shares = l.shares[account];
         p.assets = _toAssets(p.shares);
-        uint64 lastDepositAt = l.costBasis[account].lastDepositAt;
-        p.costBasis = l.costBasis[account].assets;
-        if (lastDepositAt != 0) p.fullValueFrom = lastDepositAt + PoolConstants.EARLY_EXIT_WINDOW;
+        CostBasis storage basis = l.costBasis[account];
+        p.costBasis = basis.assets;
+        if (basis.lastDepositAt != 0) p.fullValueFrom = basis.lastDepositAt + PoolConstants.EARLY_EXIT_WINDOW;
+        p.withdrawableAssets = p.assets;
+        if (_isInExitWindow(basis)) {
+            p.withdrawableAssets = Math.min(p.assets, Math.min(p.costBasis, basis.windowAssets));
+        }
         p.pendingWithdrawalShares = l.escrowedShares[account];
         uint256[] storage ids = l.requestIdsOf[account];
         for (uint256 i; i < ids.length; ++i) {

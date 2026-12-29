@@ -30,9 +30,13 @@ abstract contract PoolShares is StakingPoolStorage, ReentrancyGuardTransient {
         shares = _toShares(msg.value);
         if (shares == 0) revert ZeroShares();
 
+        CostBasis storage basis = l.costBasis[msg.sender];
+        // A deposit inside the window must not raise the limit to rewards earned since it began.
+        uint256 value = _toAssets(l.shares[msg.sender]);
+        if (_isInExitWindow(basis)) value = Math.min(value, basis.windowAssets);
+        basis.windowAssets = value + msg.value;
         _mint(msg.sender, shares);
         l.accountedBalance += msg.value;
-        CostBasis storage basis = l.costBasis[msg.sender];
         basis.assets += msg.value.toUint192();
         basis.lastDepositAt = uint64(block.timestamp);
         emit Deposited(msg.sender, msg.value, shares);
@@ -132,6 +136,11 @@ abstract contract PoolShares is StakingPoolStorage, ReentrancyGuardTransient {
         Layout storage l = _layout();
         // slither-disable-next-line timestamp (triaged in docs/static-analysis.md)
         return l.reportsPaused || block.timestamp < l.guardianReportsPauseEnd;
+    }
+
+    function _isInExitWindow(CostBasis storage basis) internal view returns (bool) {
+        // slither-disable-next-line timestamp (triaged in docs/static-analysis.md)
+        return block.timestamp < basis.lastDepositAt + PoolConstants.EARLY_EXIT_WINDOW;
     }
 
     function _mint(address to, uint256 shares) internal {

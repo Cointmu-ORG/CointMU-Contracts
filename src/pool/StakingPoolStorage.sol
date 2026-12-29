@@ -35,13 +35,15 @@ struct ExitClock {
     uint64 lastPartialSlot;
 }
 
-/// @notice What an account paid for its free shares, in one storage slot. Zero for shares minted as
-///         commission.
+/// @notice What an account paid for its free shares. Zero for shares minted as commission.
 struct CostBasis {
     /// Deposits minus the part of shares already requested for withdrawal, in wei.
     uint192 assets;
     /// Time of the account's last deposit; 0 = never.
     uint64 lastDepositAt;
+    /// Most the free shares are worth until the early-exit window ends: their value at the first
+    /// deposit of the window, plus the deposits since. Losses in between lower it.
+    uint256 windowAssets;
 }
 
 /// @title StakingPoolStorage
