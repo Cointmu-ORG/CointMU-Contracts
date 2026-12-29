@@ -27,7 +27,7 @@ abstract contract PoolExits is PoolValidators {
     {
         _onlyOperatorOrOwner();
         uint256 fee = _feeWithin(maxFeePerRequest, validatorIds.length);
-        ExitLogic.requestExits(_layout(), validatorIds, fee, false);
+        ExitLogic.requestExits(_layout(), validatorIds, fee, false, GENESIS_TIME, SECONDS_PER_SLOT);
         _refundExcess(fee * validatorIds.length);
     }
 
@@ -56,7 +56,7 @@ abstract contract PoolExits is PoolValidators {
             ExitLogic.selectForcedExits(_layout(), count, GENESIS_TIME, SECONDS_PER_SLOT);
         if (ids.length == 0) revert ForcedExitNotAllowed(nextEligibleAt);
         uint256 fee = _feeWithin(maxFeePerRequest, ids.length);
-        ExitLogic.requestExits(_layout(), ids, fee, true);
+        ExitLogic.requestExits(_layout(), ids, fee, true, GENESIS_TIME, SECONDS_PER_SLOT);
         _refundExcess(fee * ids.length);
     }
 

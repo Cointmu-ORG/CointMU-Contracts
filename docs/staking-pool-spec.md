@@ -232,7 +232,7 @@ Value moves between the terms without changing the total:
 | `confirmedValidatorIds` | Pre-deposited keys whose beacon credentials equal `withdrawalCredentials()` |
 | `invalidValidatorIds` | Pre-deposited keys with foreign credentials or an invalid deposit |
 | `exitedValidatorIds` | Validators whose full balance has been swept to the pool, and slashed validators at once (5.8 rule 2) |
-| `droppedExitValidatorIds` | `ExitRequested` validators still active `EXIT_REQUEST_TIMEOUT` after the request: the beacon chain dropped it (7.1) |
+| `droppedExitValidatorIds` | `ExitRequested` validators still active `EXIT_REQUEST_TIMEOUT` after the request: the beacon chain dropped it (7.1). Also `Exited` ones that have not exited: an earlier report listed them by mistake |
 | `finalizeUpToRequestId` | Finalize tickets up to this id, liquidity permitting, at most 30 per report; 0 = none. How the oracle chooses it: 5.8 rules 3 and 4 |
 
 **Validator id lists.** Each of the four id lists must be strictly increasing (sorted, no
@@ -438,7 +438,7 @@ changes:
 | `refSlot` | `> lastRefSlot`, after the slot of the block that applied the last report, `<= current slot` and at most `MAX_REPORT_AGE_SLOTS` = 900 slots old (computed from the immutable genesis time and slot length). The age limit applies to `submitReport` only: a held report can be confirmed at any age |
 | `clProcessedDepositsGwei` | Between the previous value and `totalDepositedGwei` |
 | `elReceivedWei` | `<= address(this).balance - accountedBalance` now |
-| Validator ids | Confirmed or invalid: only from `Predeposited`. Exited: only from `Staked` or `ExitRequested` (slashed validators exit without a request). Dropped exit: only from `ExitRequested`, and only `EXIT_REQUEST_TIMEOUT` after the request |
+| Validator ids | Confirmed or invalid: from `Predeposited`. Exited: only from `Staked` or `ExitRequested` (slashed validators exit without a request). Dropped exit: from `ExitRequested`, or from `Exited` to undo a wrong listing, and only `EXIT_REQUEST_TIMEOUT` after that status was set. Confirmed also takes an `Invalid` key that has a pre-deposit, to undo a wrong listing; a removed key never |
 
 **Value bounds** compare `rewards = post - pre` with the pool's value before the report:
 
@@ -624,7 +624,7 @@ The pool cannot check these rules: they need beacon state it does not see. The o
 [CointMU-Oracle](https://github.com/Cointmu-ORG/CointMU-Oracle). **It must follow them before a pool
 takes user deposits.** Every member applies the same public rules to the same state, so honest members always build the same report hash.
 
-1. **Snapshot.** Take `refSlot` from the finalized chain only, since an `Exited` status cannot be undone.
+1. **Snapshot.** Take `refSlot` from the finalized chain only, since a wrong `Exited` status can be undone only `EXIT_REQUEST_TIMEOUT` later.
    Submit within 900 slots (5.3). "State at `refSlot`" means the beacon state and the execution state of
    the block at `refSlot`, or of the last block before it if the slot is empty. A beacon node that is asked
    for the state of an empty slot returns a later one, with the epoch processing in between already done:
@@ -705,6 +705,9 @@ takes user deposits.** Every member applies the same public rules to the same st
      exit that waits in the queue has an `exit_epoch`, so it is not dropped, although the validator is
      still active. Also `updatedAt + EXIT_REQUEST_TIMEOUT <= timestamp` of the snapshot's execution block,
      with the validator's `updatedAt` in the pool at that block.
+   - **Undo.** A validator whose pool status is `Exited` although it is not slashed and its `exit_epoch` is
+     `FAR_FUTURE_EPOCH` is listed as dropped, with the same timeout. An `Invalid` key with a pre-deposit
+     whose beacon validator has the pool's credentials is listed as confirmed.
    - With more than 300 ids, a report takes the lowest 300 ids, counted over the four lists together.
    - A continuation lists the ids that belong in the same list both at the opening report's `refSlot` and at
      its own. Ids that became due later wait for the next value report.
@@ -894,7 +897,7 @@ Rules:
    pending partial withdrawal (about 256 epochs). Without this rule, an operator could request a
    small partial and then an exit on every validator: the exits would count towards the
    shortfall (rule 4) yet never happen, so forced exits would stay off. A partial requested
-   before a shortfall is handled by rule 8.
+   before a shortfall is handled by rules 8 and 9.
 8. **Partial cooldown.** The pool records the slot of each validator's last partial request. For
    `PARTIAL_EXIT_COOLDOWN_SLOTS` after it, the forced path skips that validator and picks
    another one. The cooldown is a constant: (`MIN_VALIDATOR_WITHDRAWABILITY_DELAY` 256 +
@@ -905,6 +908,14 @@ Rules:
    `triggerForcedExits` reverts `ForcedExitNotAllowed(eligibleAt)`, with `eligibleAt` the
    earliest time (Unix seconds) one of them becomes selectable, or 0 if there is no `Staked`
    validator.
+9. **Only a request that can work counts.** `requestValidatorExits` sends the request for every listed
+   validator, but the validator becomes `ExitRequested`, and counts as 32 CMU on its way, only if it
+   passes the two checks of rule 5. Otherwise it stays `Staked`: the forced path can pick it once it is
+   ready, and partials stay refused while the queue is uncovered. If the beacon chain does act on such a
+   request, the oracle reports the validator as exited from `Staked`.
+10. **An `Exited` validator can be requested again.** Its status does not change. So a batch prepared in
+    the timelock does not revert because one validator exited first, and the owner or operator can still
+    exit a validator that a report listed as exited by mistake.
 
 What remains: a flooder can raise the global EIP-7002 fee for everyone, their own requests
 included, for as long as they keep paying exponentially more.
@@ -1108,6 +1119,8 @@ stateDiagram-v2
     ExitRequested --> ExitRequested: request again (ignored by the beacon chain)
     Staked --> Exited: report (slashed: protocol exit)
     ExitRequested --> Exited: report (balance swept, or slashed)
+    Exited --> Staked: report undoes a wrong listing
+    Invalid --> Confirmed: report undoes a wrong listing (keys with a pre-deposit)
     Exited --> [*]
     Invalid --> Registered: addValidators reuses the id (removed keys only)
     Invalid --> [*]
@@ -1254,7 +1267,7 @@ table are the same party.
 | Anyone | Reenter through a `claim` payout or a fee refund | Double payout | Checks-effects-interactions plus a transient lock (12.2) | None known |
 | Operator | Front-run their own key with foreign credentials | Steal the pre-deposit | 1 CMU pre-deposit, confirmation before staking, vetted key limit (10.1) | 1 CMU per key (D8). Trust in the oracle's confirmation until proofs (D15) |
 | Operator | Go offline, refuse to exit | Penalties; withdrawals stall | Forced exits by anyone; the owner can exit validators and replace the operator | Penalties until the exits complete |
-| Operator | Pending partial withdrawals so that exits are ignored, keeping forced exits off | Withdrawals stall | No partials while the queue is uncovered (7.1 rule 7); the forced path skips validators in the partial cooldown (rule 8) | If every validator is cooling down, forced exits wait up to `PARTIAL_EXIT_COOLDOWN_SLOTS` (about 15 h on the devnet). An operator exit on a cooling validator counts as in flight until the oracle reports it dropped (about `EXIT_REQUEST_TIMEOUT`) |
+| Operator | Pending partial withdrawals so that exits are ignored, keeping forced exits off | Withdrawals stall | No partials while the queue is uncovered (7.1 rule 7); the forced path skips validators in the partial cooldown (rule 8) | If every validator is cooling down, forced exits wait up to `PARTIAL_EXIT_COOLDOWN_SLOTS` (about 15 h on the devnet). An operator exit on a cooling validator does not count as in flight (rule 9) |
 | Operator | Redirect fee-recipient rewards | Users lose EL rewards | Oracle flags it (D10) | Not enforceable on-chain |
 | Operator | Raise commission | Takes more of the rewards | Cap, timelock, owner can cancel (9) | Up to the cap |
 | Oracle quorum | Misreport within the bounds, every frame | Slow mispricing | Monitoring, guardian pauses reports, owner replaces the oracle | Up to the bound per frame until noticed; proofs reduce it (D15) |

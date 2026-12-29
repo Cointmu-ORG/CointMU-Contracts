@@ -73,7 +73,7 @@ contract PoolExitsTest is PoolFixture {
     // ---------------------------------------------------------------------------------------
 
     function test_exit_payloadAndExactFee() public {
-        uint256[] memory ids = _staked(1);
+        uint256[] memory ids = _agedStaked(1);
         bytes memory pubkey = pool.getValidator(0).pubkey;
         assertEq(pool.exitRequestFee(), FEE);
 
@@ -122,7 +122,7 @@ contract PoolExitsTest is PoolFixture {
     }
 
     function test_exit_operatorOrOwnerOnly() public {
-        uint256[] memory ids = _staked(2);
+        uint256[] memory ids = _agedStaked(2);
         vm.prank(bob);
         vm.expectRevert(abi.encodeWithSelector(IStakingPool.Unauthorized.selector, bob));
         pool.requestValidatorExits{value: FEE}(_one(ids[0]), FEE);
@@ -134,7 +134,7 @@ contract PoolExitsTest is PoolFixture {
     }
 
     function test_exit_reRequestAllowed() public {
-        uint256[] memory ids = _staked(1);
+        uint256[] memory ids = _agedStaked(1);
         _exit(operator, ids, FEE);
         uint256 firstRequestAt = block.timestamp;
         vm.warp(block.timestamp + 1 hours);
@@ -157,9 +157,84 @@ contract PoolExitsTest is PoolFixture {
         pool.requestValidatorExits{value: FEE}(_one(1), FEE);
     }
 
+    /// @dev A batch survives validators that exited after it was scheduled.
+    function test_exit_batchWithAnExitedValidator() public {
+        uint256[] memory ids = _agedStaked(2);
+        pool.exposed_setValidatorStatus(0, IStakingPool.ValidatorStatus.Exited);
+        _exit(owner, ids, 2 * FEE);
+        assertEq(uint8(_status(0)), uint8(IStakingPool.ValidatorStatus.Exited));
+        assertEq(uint8(_status(1)), uint8(IStakingPool.ValidatorStatus.ExitRequested));
+        assertEq(requests.requestCount(), 2);
+    }
+
+    /// @dev The request goes out, but the status changes only if the beacon chain can act on it.
+    function test_exit_countsOnlyWhenTheBeaconChainCanAct() public {
+        uint256[] memory ids = _staked(1);
+        uint256 readyAt = block.timestamp + pool.exposed_minExitAge();
+        _exit(operator, ids, FEE);
+        assertEq(requests.requestCount(), 1);
+        assertEq(uint8(_status(0)), uint8(IStakingPool.ValidatorStatus.Staked), "too young");
+
+        vm.warp(readyAt);
+        _partial(0);
+        uint256 cooledAt = GENESIS_TIME + (_currentSlot() + PARTIAL_COOLDOWN_SLOTS) * SECONDS_PER_SLOT;
+        _exit(operator, ids, FEE);
+        assertEq(uint8(_status(0)), uint8(IStakingPool.ValidatorStatus.Staked), "partial pending");
+
+        vm.warp(cooledAt - 1);
+        _exit(operator, ids, FEE);
+        assertEq(uint8(_status(0)), uint8(IStakingPool.ValidatorStatus.Staked), "one second early");
+        vm.warp(cooledAt);
+        _exit(operator, ids, FEE);
+        assertEq(uint8(_status(0)), uint8(IStakingPool.ValidatorStatus.ExitRequested));
+    }
+
+    /// @dev An exit during the cooldown does not keep the forced path closed.
+    function test_forced_opensAfterAnExitDuringTheCooldown() public {
+        _agedStaked(1);
+        _partial(0);
+        _exit(operator, _one(0), FEE);
+        _queue(10 ether);
+        vm.warp(block.timestamp + 3 days);
+        assertEq(pool.forcedExitCount(), 1);
+        vm.prank(bob);
+        pool.triggerForcedExits{value: FEE}(1, FEE);
+        assertEq(uint8(_status(0)), uint8(IStakingPool.ValidatorStatus.ExitRequested));
+    }
+
+    /// @dev A report can take back an exit that an earlier one listed by mistake.
+    function test_report_undoesAnExitListedByMistake() public {
+        _agedStaked(1);
+        IStakingPool.OracleReport memory r = _reportAfter(1 days);
+        r.exitedValidatorIds = _one(0);
+        _submit(r);
+        assertEq(uint8(_status(0)), uint8(IStakingPool.ValidatorStatus.Exited));
+
+        uint64 timeout = _defaults().exitRequestTimeout;
+        r = _reportAfter(timeout - SECONDS_PER_SLOT);
+        r.droppedExitValidatorIds = _one(0);
+        vm.prank(oracle);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                IStakingPool.ReportOutOfBounds.selector,
+                keccak256("VALIDATOR_STATUS"),
+                0,
+                uint256(IStakingPool.ValidatorStatus.Exited)
+            )
+        );
+        pool.submitReport(r);
+
+        r = _reportAfter(SECONDS_PER_SLOT);
+        r.droppedExitValidatorIds = _one(0);
+        _submit(r);
+        assertEq(uint8(_status(0)), uint8(IStakingPool.ValidatorStatus.Staked));
+        (uint32 staked,,) = pool.exposed_validatorCounts();
+        assertEq(staked, 1);
+    }
+
     /// @dev A request sent just before the report must not move the timeout.
     function test_exit_repeatRequestDoesNotBlockADroppedExit() public {
-        uint256[] memory ids = _staked(1);
+        uint256[] memory ids = _agedStaked(1);
         _exit(operator, ids, FEE);
         IStakingPool.OracleReport memory r = _reportAfter(_defaults().exitRequestTimeout);
         r.droppedExitValidatorIds = ids;
@@ -198,7 +273,7 @@ contract PoolExitsTest is PoolFixture {
     // ---------------------------------------------------------------------------------------
 
     function test_partial_amountNonZeroAndStakedOnly() public {
-        uint256[] memory ids = _staked(2);
+        uint256[] memory ids = _agedStaked(2);
         bytes memory pubkey = pool.getValidator(0).pubkey;
 
         vm.prank(operator);
@@ -230,7 +305,7 @@ contract PoolExitsTest is PoolFixture {
     /// @dev Electra ignores a full exit while a partial withdrawal is pending. Partials while
     ///      the queue is uncovered would let the operator neutralise forced exits (final review).
     function test_partial_blockedWhileQueueUncovered() public {
-        uint256[] memory ids = _staked(3);
+        uint256[] memory ids = _agedStaked(3);
         _queue(40 ether);
         uint256 shortfall = pool.poolSummary().pendingWithdrawalAssets;
 

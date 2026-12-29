@@ -41,7 +41,10 @@ contract LibraryCallProtectionTest is PoolFixture {
     function test_exitLogic_directCallReverts() public {
         uint256 slot = uint256(pool.exposed_storageSlot());
         _directAndDelegated(
-            address(ExitLogic), abi.encodeWithSelector(ExitLogic.requestExits.selector, slot, new uint256[](0), 1, true)
+            address(ExitLogic),
+            abi.encodeWithSelector(
+                ExitLogic.requestExits.selector, slot, new uint256[](0), 1, true, GENESIS_TIME, SECONDS_PER_SLOT
+            )
         );
     }
 

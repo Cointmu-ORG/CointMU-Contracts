@@ -210,6 +210,38 @@ contract PoolValidatorsTest is PoolFixture {
         assertEq(pool.getValidator(0).depositedGwei, 1e9);
     }
 
+    function test_invalidKeyWithADeposit_canStillBeConfirmed() public {
+        uint256[] memory ids = _add(1);
+        _deposit(alice, 10 ether);
+        vm.prank(operator);
+        pool.predeposit(ids);
+        IStakingPool.OracleReport memory r = _reportAfter(1 days);
+        r.invalidValidatorIds = ids;
+        _submit(r);
+
+        r = _reportAfter(1 days);
+        r.confirmedValidatorIds = ids;
+        _submit(r);
+        assertEq(uint8(_status(0)), uint8(IStakingPool.ValidatorStatus.Confirmed));
+    }
+
+    function test_removedKey_cannotBeConfirmed() public {
+        _add(1);
+        _remove(_one(0));
+        IStakingPool.OracleReport memory r = _reportAfter(1 days);
+        r.confirmedValidatorIds = _one(0);
+        vm.prank(oracle);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                IStakingPool.ReportOutOfBounds.selector,
+                keccak256("VALIDATOR_STATUS"),
+                0,
+                uint256(IStakingPool.ValidatorStatus.Invalid)
+            )
+        );
+        pool.submitReport(r);
+    }
+
     /// @dev The deposit uses the new key's own signature, not the one stored before.
     function test_reusedSlot_depositsTheNewKey() public {
         _add(1);
