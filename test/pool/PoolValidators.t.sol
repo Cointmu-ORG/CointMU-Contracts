@@ -3,6 +3,7 @@ pragma solidity 0.8.39;
 
 import {Vm} from "forge-std/Vm.sol";
 import {IStakingPool} from "../../src/interfaces/IStakingPool.sol";
+import {PoolDefaults} from "../../src/pool/StakingPoolStorage.sol";
 import {PoolFixture} from "../utils/PoolFixture.sol";
 
 contract PoolValidatorsTest is PoolFixture {
@@ -240,6 +241,66 @@ contract PoolValidatorsTest is PoolFixture {
             )
         );
         pool.submitReport(r);
+    }
+
+    function _exitAll(uint256[] memory ids) internal {
+        for (uint256 i; i < ids.length; ++i) {
+            pool.exposed_setValidatorStatus(ids[i], IStakingPool.ValidatorStatus.Exited);
+        }
+    }
+
+    function test_exitedKeys_doNotCountAgainstTheLimit() public {
+        _exitAll(_add(16));
+        _addSalted(16, 50);
+        assertEq(pool.validatorCount(), 32);
+        (bytes[] memory pubkeys, bytes[] memory signatures) = _keys(1, 51);
+        vm.prank(operator);
+        vm.expectRevert(abi.encodeWithSelector(IStakingPool.VettedKeyLimitExceeded.selector, 16));
+        pool.addValidators(pubkeys, signatures);
+    }
+
+    /// @dev A key that lost its pre-deposit still counts: the limit bounds that loss (D8).
+    function test_keysThatLostTheirDeposit_countAgainstTheLimit() public {
+        uint256[] memory ids = _add(16);
+        for (uint256 i; i < ids.length; ++i) {
+            pool.exposed_setValidatorStatus(ids[i], IStakingPool.ValidatorStatus.Invalid);
+        }
+        (bytes[] memory pubkeys, bytes[] memory signatures) = _keys(1, 51);
+        vm.prank(operator);
+        vm.expectRevert(abi.encodeWithSelector(IStakingPool.VettedKeyLimitExceeded.selector, 16));
+        pool.addValidators(pubkeys, signatures);
+    }
+
+    function test_exitedKey_canBeRemovedAfterItsRetention() public {
+        uint256[] memory ids = _add(1);
+        _exitAll(ids);
+        vm.warp(block.timestamp + 60 days - 1);
+        vm.prank(operator);
+        vm.expectRevert(
+            abi.encodeWithSelector(IStakingPool.InvalidValidatorStatus.selector, 0, IStakingPool.ValidatorStatus.Exited)
+        );
+        pool.removeValidators(ids);
+
+        vm.warp(block.timestamp + 1);
+        _remove(ids);
+        bytes[] memory pubkeys = _addSalted(1, 50);
+        assertEq(pool.validatorCount(), 1, "the slot is reused");
+        assertEq(pool.getValidator(0).pubkey, pubkeys[0]);
+    }
+
+    /// @dev The slots, exited keys included, never exceed what the forced-exit scan can read.
+    function test_keySlots_haveAHardLimit() public {
+        PoolDefaults memory d = _defaults();
+        d.vettedKeyLimit = 1500;
+        pool.exposed_setParams(d);
+        for (uint256 i; i < 15; ++i) {
+            _addSalted(100, 1000 + i);
+            _exitAll(_ids(i * 100, 100));
+        }
+        (bytes[] memory pubkeys, bytes[] memory signatures) = _keys(1, 51);
+        vm.prank(operator);
+        vm.expectRevert(abi.encodeWithSelector(IStakingPool.VettedKeyLimitExceeded.selector, 1500));
+        pool.addValidators(pubkeys, signatures);
     }
 
     /// @dev The deposit uses the new key's own signature, not the one stored before.

@@ -79,10 +79,15 @@ library PoolConstants {
     uint256 internal constant MAX_DURATION = type(uint32).max;
 
     /// Highest VETTED_KEY_LIMIT. The forced-exit scan reads two slots per key (about 5 400 gas;
-    /// 8.03M at 1 500 keys in the worst case). With Osaka the binding limit is the EIP-7825
+    /// 9.01M at 1 500 keys in the worst case). With Osaka the binding limit is the EIP-7825
     /// transaction gas cap, 2^24 = 16 777 216, below the block gas limit (devnet 60M, mainnet
-    /// genesis 30M). 1 500 keys keep the worst case under half that cap.
+    /// genesis 30M). 1 500 keys keep the worst case under 60 % of that cap.
+    /// It also bounds the key slots in use, exited keys included.
     uint256 internal constant MAX_VETTED_KEY_LIMIT = 1500;
+    /// Time an Exited key keeps its slot. Longer than the 7-day timelock, so governance can replace
+    /// an oracle that reported a false exit and the next one can undo it. Also longer than the
+    /// 8 192 epochs (36.4 days at 12 s slots) for which a slashed validator keeps its balance.
+    uint256 internal constant EXITED_KEY_RETENTION = 60 days;
 
     /// Highest MAX_REWARD_APR_BPS: 2 000 % a year. Full rewards with 64 validators, 6 s slots and
     /// the mainnet preset are about 732 % a year, and they shrink as the stake grows.

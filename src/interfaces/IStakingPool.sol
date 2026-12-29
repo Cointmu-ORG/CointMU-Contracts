@@ -411,8 +411,9 @@ interface IStakingPool {
     ///      given to a new key, so follow ValidatorAdded instead of assuming one key per id.
     function addValidators(bytes[] calldata pubkeys, bytes[] calldata signatures) external;
 
-    /// @notice Marks Registered keys Invalid so they are never deposited. Their slots no longer
-    ///         count towards the vetted key limit; the keys themselves cannot be added again.
+    /// @notice Marks Registered keys Invalid so they are never deposited, or clears keys that a
+    ///         report marked Exited at least 60 days ago. Their ids go to new keys; the keys
+    ///         themselves cannot be added again.
     function removeValidators(uint256[] calldata validatorIds) external;
 
     /// @notice Sends the 1 CMU pre-deposit for Registered keys. At most 1 CMU per key is at risk

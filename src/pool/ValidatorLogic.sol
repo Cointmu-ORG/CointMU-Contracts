@@ -26,21 +26,28 @@ library ValidatorLogic {
         uint256 count = pubkeys.length;
         if (count == 0) revert IStakingPool.ZeroAmount();
         if (signatures.length != count) revert IStakingPool.InvalidKeyData(Math.min(count, signatures.length));
+        // Exited keys do not count, so deposits and exits cannot use the limit up. Keys that lost
+        // their pre-deposit do (D8). The slot count bounds the scans over all ids.
         uint256 limit = l.params.vettedKeyLimit;
-        if (l.validators.length - l.freeValidatorIds.length + count > limit) {
-            revert IStakingPool.VettedKeyLimitExceeded(limit);
+        uint256 usedSlots = l.validators.length - l.freeValidatorIds.length + count;
+        if (usedSlots - l.exitedValidators > limit) revert IStakingPool.VettedKeyLimitExceeded(limit);
+        if (usedSlots > PoolConstants.MAX_VETTED_KEY_LIMIT) {
+            revert IStakingPool.VettedKeyLimitExceeded(PoolConstants.MAX_VETTED_KEY_LIMIT);
         }
         for (uint256 i; i < count; ++i) {
             _addValidator(l, i, pubkeys[i], signatures[i]);
         }
     }
 
-    /// @notice Marks Registered keys Invalid and frees their slots.
+    /// @notice Marks keys Invalid and frees their slots: Registered ones at any time, Exited ones
+    ///         once EXITED_KEY_RETENTION has passed.
     function removeValidators(StakingPoolStorage.Layout storage l, uint256[] calldata validatorIds) external {
         for (uint256 i; i < validatorIds.length; ++i) {
             uint256 id = validatorIds[i];
-            l.requireStatus(id, IStakingPool.ValidatorStatus.Registered);
+            // slither-disable-next-line timestamp (triaged in docs/static-analysis.md)
+            if (!_isRetiredKey(l, id)) l.requireStatus(id, IStakingPool.ValidatorStatus.Registered);
             l.setStatus(id, IStakingPool.ValidatorStatus.Invalid);
+            l.validators[id].depositedGwei = 0; // a free slot has no deposit (see _checkList)
             l.freeValidatorIds.push(id);
             emit IStakingPool.ValidatorInvalidated(id, l.validators[id].pubkey);
         }
@@ -141,6 +148,15 @@ library ValidatorLogic {
             l.setStatus(id, IStakingPool.ValidatorStatus.Staked);
             emit IStakingPool.ValidatorExitDropped(id, all[id].pubkey);
         }
+    }
+
+    /// @dev Exited so long ago that a report can no longer need to undo it.
+    function _isRetiredKey(StakingPoolStorage.Layout storage l, uint256 id) private view returns (bool) {
+        if (id >= l.validators.length) return false;
+        IStakingPool.Validator storage v = l.validators[id];
+        if (v.status != IStakingPool.ValidatorStatus.Exited) return false;
+        // slither-disable-next-line timestamp (triaged in docs/static-analysis.md)
+        return block.timestamp >= v.updatedAt + PoolConstants.EXITED_KEY_RETENTION;
     }
 
     function _addValidator(

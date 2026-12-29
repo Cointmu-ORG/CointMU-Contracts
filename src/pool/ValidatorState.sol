@@ -24,9 +24,11 @@ library ValidatorState {
         IStakingPool.ValidatorStatus old = v.status;
         if (old == IStakingPool.ValidatorStatus.Staked) --l.stakedValidators;
         else if (old == IStakingPool.ValidatorStatus.ExitRequested) --l.exitingValidators;
+        else if (old == IStakingPool.ValidatorStatus.Exited) --l.exitedValidators;
         else if (_isPending(old)) --l.pendingValidators;
         if (status == IStakingPool.ValidatorStatus.Staked) ++l.stakedValidators;
         else if (status == IStakingPool.ValidatorStatus.ExitRequested) ++l.exitingValidators;
+        else if (status == IStakingPool.ValidatorStatus.Exited) ++l.exitedValidators;
         else if (_isPending(status)) ++l.pendingValidators;
         v.status = status;
         v.updatedAt = uint64(block.timestamp);
