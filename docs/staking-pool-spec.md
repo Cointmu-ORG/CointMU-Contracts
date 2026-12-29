@@ -258,7 +258,7 @@ Value moves between the terms without changing the total:
 | `elReceivedWei` | The pool's `unaccounted` balance **at the execution block of `refSlot`** |
 | `confirmedValidatorIds` | Pre-deposited keys whose beacon credentials equal `withdrawalCredentials()` |
 | `invalidValidatorIds` | Pre-deposited keys with foreign credentials or an invalid deposit |
-| `exitedValidatorIds` | Validators whose full balance has been swept to the pool, and slashed validators at once (5.8 rule 2) |
+| `exitedValidatorIds` | Validators whose exit is complete and whose balance has been swept (exact test: 5.8 rule 6), and slashed validators at once (5.8 rule 2) |
 | `droppedExitValidatorIds` | `ExitRequested` validators still active `EXIT_REQUEST_TIMEOUT` after the request: the beacon chain dropped it (7.1). Also `Exited` ones that have not exited: an earlier report listed them by mistake |
 | `finalizeUpToRequestId` | Finalize tickets up to this id, liquidity permitting, at most 30 per report; 0 = none. How the oracle chooses it: 5.8 rules 3 and 4 |
 
@@ -429,9 +429,9 @@ What a dishonest or compromised oracle (quorum) can do, and what limits it:
 
 | Attack | Effect | Limit |
 |---|---|---|
-| Inflate within the rise bound, every frame | Slow mispricing: withdrawers overpaid, commission on fake rewards | Off-chain monitors compare reports with beacon data; the guardian pauses reports; the owner replaces the oracle. Proofs (5.7) shrink this |
+| Inflate within the rise bound, every frame | Mispricing that adds up over the frames: withdrawers overpaid, commission on fake rewards | Off-chain monitors compare reports with beacon data; the guardian pauses reports; the owner replaces the oracle. Proofs (5.7) shrink this |
 | Inflate above the rise bound | None beyond the row above: the price moves by the bound at most | The next honest report drops the excess. `unrecognisedAssets` in `ReportApplied` shows it to monitors at once |
-| Deflate within the loss bound | Depositors buy cheap; finalizing tickets get `min(...)`, a permanent loss to them | Same monitoring and response |
+| Deflate within the loss bound | Depositors buy cheap; finalizing tickets get `min(...)`, a permanent loss to them. Losses add up: 5 % in each of 14 frames halves the price, and nothing is held | Same monitoring and response: the guardian must pause reports at the first false loss. After it, honest reports raise the price only within the rise bound, which can take years at 15 %. The owner can raise `MAX_REWARD_APR_BPS` for that time |
 | Deflate above the loss bound | Step change in price | Report held; applied only by a second report `LOSS_CONFIRM_SLOTS` later or by the guardian, so the guardian has that window to reject |
 | Confirm a front-run key | The pool stakes 31 CMU into a validator it does not own | Confirmation by EIP-4788 proof (v1.1) removes this trust |
 | Withhold reports | No finalization, so withdrawals stall (claims of already-finalized tickets still work) | Owner replaces the oracle after the timelock. **Residual risk**; see D3 |
@@ -680,7 +680,7 @@ takes user deposits.** Every member applies the same public rules to the same st
    - List it once. A second listing, such as after the sweep, reverts the whole report (`VALIDATOR_STATUS`).
    - Never list it in `droppedExitValidatorIds`.
 3. **Only tickets that exist at `refSlot`.** `finalizeUpToRequestId` is `nextRequestId() - 1` read at
-   `refSlot`, or 0 when rule 4 says wait. A ticket created after the snapshot may react to news the
+   `refSlot`, or 0 when rule 4 or rule 7 says wait. A ticket created after the snapshot may react to news the
    snapshot does not show yet. An unresolved loss needs no rule: the pool itself then finalizes nothing,
    and finalizes again in the report that resolves it (5.5).
    - **In a continuation** the limit is `nextRequestId() - 1` read at the `refSlot` of the *opening*
@@ -742,7 +742,14 @@ takes user deposits.** Every member applies the same public rules to the same st
    - Each validator gets at most one outcome. A slashed one follows rule 2.
    - **Confirmed** looks at the credentials only. A key that is already exiting or slashed is confirmed too.
    - **Exited** without a slashing: `withdrawable_epoch <= epoch`, with the epoch of the snapshot's state
-     (rule 1), and the balance in that state is 0.
+     (rule 1), and one of these is true in that state:
+     - the validator's balance is below 16 CMU (16 * 10^9 gwei);
+     - `withdrawable_epoch + 1 + len(state.validators) // 256 <= epoch` (integer division), whatever the
+       balance is.
+
+     Do not test for a balance of 0: a deposit by anyone, or a sync committee reward, can leave a balance
+     after the sweep. That balance stays in `clBalanceGwei` until it is swept. 256 is 32 slots x 8
+     withdrawals, the places that pending partial withdrawals leave free in a payload: check it at every fork.
    - **Dropped** means the beacon chain has no exit for the validator: `exit_epoch` is `FAR_FUTURE_EPOCH`. An
      exit that waits in the queue has an `exit_epoch`, so it is not dropped, although the validator is
      still active. Also `updatedAt + EXIT_REQUEST_TIMEOUT <= timestamp` of the snapshot's execution block,
@@ -753,6 +760,19 @@ takes user deposits.** Every member applies the same public rules to the same st
    - With more than 300 ids, a report takes the lowest 300 ids, counted over the four lists together.
    - A continuation lists the ids that belong in the same list both at the opening report's `refSlot` and at
      its own. Ids that became due later wait for the next value report.
+7. **No finalization while a pre-deposit is known to be lost.** The pool counts a pre-deposit in full until
+   the beacon chain has processed it. `finalizeUpToRequestId` is 0 while the state at `refSlot` shows,
+   for a pool key whose pre-deposit is not in `clProcessedDepositsGwei` yet, that the pool will not get
+   that 1 CMU back:
+   - a validator with that pubkey exists and its credentials are not `withdrawalCredentials()`; or
+   - no such validator exists, and an earlier entry for the pubkey in `pending_deposits` has a valid
+     signature and other credentials; or
+   - no such validator exists, no earlier entry with a valid signature exists, and the pool's own
+     signature is invalid.
+
+   The wait ends with the first value report that has the deposit processed: that report shows the loss, and
+   every ticket bears its part. The pool does not check this rule. A deduction on-chain for every pre-deposit
+   in flight would let an operator lower honest tickets at no cost.
 
 What rule 4 costs, and what it leaves open:
 
@@ -967,6 +987,8 @@ Rules:
    `triggerForcedExits` reverts `ForcedExitNotAllowed(eligibleAt)`, with `eligibleAt` the
    earliest time (Unix seconds) one of them becomes selectable, or 0 if there is no `Staked`
    validator.
+   An operator can request a partial just before a timelocked exit by the owner, and the beacon chain then ignores
+   that exit. So the owner replaces the operator first, and runs the exits at least 9 216 slots later, as a separate operation.
 9. **Only a request that can work counts.** `requestValidatorExits` sends the request for every listed
    validator, but the validator becomes `ExitRequested`, and counts as 32 CMU on its way, only if it
    passes the two checks of rule 5. Otherwise it stays `Staked`: the forced path can pick it once it is
@@ -1202,7 +1224,8 @@ stateDiagram-v2
 - Listing status (`Active`, `Closed`, `Delisted`) is display state for the app. It is separate
   from the pool's own pause flags. `Closed` hides the deposit button. `Delisted` hides the pool
   from the default list, and users can still withdraw. To stop deposits on-chain the owner also
-  pauses the pool.
+  pauses the pool, but only once no `Confirmed` key is left: a pause also stops `stake` and `depositAndStake`,
+  the only ways to get the pre-deposit of such a key back.
 - `getPools(offset, limit)` returns `PoolInfo` rows with live figures read from each pool (name,
   operator, commission, total stake, status, paused flag, validator count), plus `total` for
   pagination. `limit <= maxPageSize()`.
@@ -1291,7 +1314,8 @@ Mitigations for the chosen option:
   `replaceGuardian` with the same arguments. It is not a timelock operation, so `cancel` does not
   reach it; only the proposer can withdraw it. It moves the canceller role and sets the new guardian
   in the listed pools. It must run within 14 days of becoming ready, and only while `old` still
-  holds the canceller role, so an old proposal cannot undo a later one.
+  holds the canceller role. So an old proposal cannot undo a later one, unless `old` became guardian
+  again within that time: withdraw the old proposal first.
 - No contract keeps a default guardian: `createPool` takes one per pool. After a replacement, pools
   not in the list need a normal `setRole` operation, and a `createPool` operation scheduled before it
   still names the old guardian: cancel it and schedule it again.
@@ -1329,6 +1353,7 @@ table are the same party.
 | User | Request a withdrawal ahead of a known loss | Leave at the old price | `min(request, finalization)` value; the oracle finalizes nothing before a slashing penalty above 0.1 % of the pool (5.8 rule 4) | Up to 0.1 % of the pool, and the slashed validators' attestation penalties |
 | User | Deposit between a slashing and its main penalty | The depositor bears part of an older loss | The guardian pauses deposits (5.8) | Depositors overpay if nobody pauses |
 | Operator | Get validators slashed one after another | Withdrawals wait for each main penalty | The owner replaces the operator and exits the validators | About 9.1 days per slashing (18.2 at 12 s slots) |
+| Removed operator | Stake its old `Confirmed` keys with own CMU (`depositAndStake`) and get them slashed one after another | Withdrawals wait for each main penalty, as above | Only while the queue is uncovered, and the attacker loses CMU each time. The guardian pauses deposits when an operator with `Confirmed` keys is replaced in a dispute; the owner can keep them paused | About 9.1 days per key (18.2 at 12 s slots) while deposits are open |
 | Anyone | Spam forced exits or flood EIP-7002 | Exit too many validators; drain the pool through fees | Count sized to the shortfall; caller pays from `msg.value`; no reimbursement (7.1) | Can raise the global 7002 fee while paying for it |
 | Anyone | Reenter through a `claim` payout or a fee refund | Double payout | Checks-effects-interactions plus a transient lock (12.2) | None known |
 | Operator | Front-run their own key with foreign credentials | Steal the pre-deposit | 1 CMU pre-deposit, confirmation before staking, vetted key limit (10.1) | 1 CMU per key (D8). Trust in the oracle's confirmation until proofs (D15) |
@@ -1336,10 +1361,17 @@ table are the same party.
 | Operator | Pending partial withdrawals so that exits are ignored, keeping forced exits off | Withdrawals stall | No partials while the queue is uncovered (7.1 rule 7); the forced path skips validators in the partial cooldown (rule 8) | If every validator is cooling down, forced exits wait up to `PARTIAL_EXIT_COOLDOWN_SLOTS` (about 15 h on the devnet). An operator exit on a cooling validator does not count as in flight (rule 9) |
 | Operator | Redirect fee-recipient rewards | Users lose EL rewards | Oracle flags it (D10) | Not enforceable on-chain |
 | Operator | Raise commission | Takes more of the rewards | Cap, timelock, owner can cancel (9) | Up to the cap |
-| Oracle quorum | Misreport within the bounds, every frame | Slow mispricing | Monitoring, guardian pauses reports, owner replaces the oracle | Up to the bound per frame until noticed; proofs reduce it (D15) |
+| Oracle quorum | Misreport within the bounds, every frame | Mispricing that adds up, downwards by up to 5 % of the pool per frame. While most shares wait in the queue, the free shares bear a loss first, so their price can fall by more without a hold. Commission is taken on a false rise, at most 20 % of the rise that the bound allows | Monitoring, guardian pauses reports, owner replaces the oracle | Up to the bound per frame until noticed; proofs reduce it (D15) |
 | Oracle quorum | Send rapid reports to apply a loss above the bound in pieces, or to clear a hold | Step change in price without a hold | At most one value report per frame; within a frame only continuations, which move no value and revert while a report is held (5.3) | None known |
 | Anyone | Withdrawal-request spam: split a deposit into thousands of small requests ahead of honest ones | Honest tickets behind the spam wait longer for finalization; the oracle pays for more continuations | A report finalizes at most 30 requests (5.3), so its gas stays bounded and every report lands; a partial request is worth at least 0.1 CMU (6.1), so 1 000 requests need 100 CMU; the spammer pays a new ticket's storage per request, and its shares stay escrowed until it claims; FIFO keeps the order fair | Delay only: about one continuation (3 committee votes) per 30 spam requests; no CMU is mispriced |
 | Oracle quorum | Only ever send partial batches: leave some confirmed, invalid, exited or dropped ids out, frame after frame | Confirmed keys wait to be staked (the buffer earns nothing); exited validators still count as `ExitRequested` or `Staked`, so the forced-exit shortfall (7.1) counts their 32 CMU as still coming and forced exits trigger late or pick an exited key (the caller's fee is wasted); dropped exits are not retried | Balances are pool-wide (5.3 snapshot rules), so value stays exact whatever the lists hold; monitors compare each report's lists with the beacon chain; the guardian pauses reports and the owner replaces the oracle | Liveness only, like withholding reports; no CMU is mispriced |
+| Operator | Leave while pre-deposits it front-ran are still in the deposit queue | The leaver skips its part of that loss | The oracle finalizes nothing while such a loss is known (5.8 rule 7) | 1 CMU per key; trust in the oracle |
+| User or oracle quorum | Use one large ticket or a short large deposit to lift the price of other shares above the bound | Leavers overpaid | A ticket counts at most as much as the stake; the price limit holds between value reports (5.5) | At most twice the bound of 5.5 while a large ticket waits |
+| Operator with a large depositor | Deposit about the pool's size for one report while few shares are free | Commission is minted at a price that the deposit lowered, and rises when the depositor leaves early | Commission only on what the stake can earn (4.2); the rate is at most 20 % | Commission up to a few times the rate, only while almost all shares wait in the queue; negligible once 10 % are free |
+| Large depositor | Deposit for one report just after a large tip | The rise bound grows with the deposit, the commission cap does not, so part of the tip pays no commission | None: holders do not lose | The operator loses that commission |
+| Anyone | Queue a ticket before a real loss | `deposit` can stay closed after the short tickets are paid, until the ticket that was newest at that time is paid too | Two stored prices stand for the whole queue (4.2); new tickets do not extend it | About one pass of the queue; withdrawals stay open |
+| Nobody (a market state) | Almost all shares wait in the queue while their stake earns, then a small loss | The few free shares rise far and fall again, so the high-water mark stays far above the price | None on-chain; no holder loses from it. Open a new pool if the price stays far below the mark | The operator earns no commission until the price passes the mark |
+| Oracle quorum | List healthy validators as exited | Forced exits cannot pick them; the pool counts no stake for them | The owner or operator can still request their exit (7.1 rule 10); the next oracle lists them as dropped, `EXIT_REQUEST_TIMEOUT` later (5.8 rule 6) | Exits by the forced path wait until then |
 | Oracle quorum | Finalize before a main slashing penalty, against 5.8 rule 4 | Leavers skip the penalty; the others pay it | Anyone can recalculate the rule from public state; the guardian pauses reports and the owner replaces the oracle | Up to the buffer, until noticed |
 | Oracle quorum (or a real hold) | A held report blocks continuations | Status updates (confirmations, exits, dropped exits) wait; staking of confirmed keys and the forced-exit count lag | The guardian confirms or rejects at once; otherwise a value report one frame later replaces or confirms the hold (5.3, 5.5) | **Accepted cost:** updates wait up to one frame, or `LOSS_CONFIRM_SLOTS` for a held loss the guardian leaves alone. No value is lost |
 | Oracle quorum | Large fake rise | Same as a misreport within the bounds | Recognised only up to the bound per frame (5.5); the next honest report drops the rest | As above |
