@@ -50,12 +50,12 @@ contract WithdrawalQueueMathTest is PoolFixture {
         uint256 minShares = pool.convertToShares(MIN_WITHDRAWAL) + VIRTUAL;
         uint256 first = _request(alice, bound(alicePart, minShares, aliceShares));
         uint256 second = _request(bob, bound(bobPart, minShares, bobShares));
-        // a loss after the requests, so the tickets take the value now, not maxAssets
-        uint64 cl = uint64(uint256(pool.poolSummary().clBalanceGwei) * bound(lossBps, 0, 10_000) / 10_000);
-        pool.exposed_setClBalanceGwei(cl);
         uint256 liquidity = pool.getWithdrawalRequest(first).maxAssets + pool.getWithdrawalRequest(second).maxAssets;
         vm.deal(provider, liquidity + MIN_DEPOSIT);
         _deposit(provider, liquidity + MIN_DEPOSIT);
+        // a loss after the requests, so the tickets take the value now, not maxAssets
+        uint64 cl = uint64(uint256(pool.poolSummary().clBalanceGwei) * bound(lossBps, 0, 10_000) / 10_000);
+        pool.exposed_setClBalanceGwei(cl);
         uint256 snapshot = vm.snapshotState();
 
         uint256 expectedFirst = _expected(first);

@@ -20,6 +20,10 @@ library PoolConstants {
     uint256 internal constant WEI_PER_GWEI = 1e9;
     /// @notice Unit of `highWaterMark`: wei per 1e18 shares.
     uint256 internal constant PRICE_SCALE = 1e18;
+    /// @notice Unit of `priceLimit`: finer than PRICE_SCALE, so rounding stays below 1 wei.
+    uint256 internal constant PRICE_LIMIT_SCALE = 1e36;
+    /// Differences below 1 / PRICE_ROUNDING of a price are rounding.
+    uint256 internal constant PRICE_ROUNDING = 1e9;
     uint256 internal constant YEAR_SECONDS = 365 days;
     uint256 internal constant MAX_PAGE_SIZE = 100;
 

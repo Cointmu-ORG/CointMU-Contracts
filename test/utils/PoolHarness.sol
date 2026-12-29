@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.39;
 
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IStakingPoolRegistry} from "../../src/interfaces/IStakingPoolRegistry.sol";
 import {ReportChecks} from "../../src/pool/ReportChecks.sol";
+import {SharePrice} from "../../src/pool/SharePrice.sol";
 import {StakingPool} from "../../src/pool/StakingPool.sol";
 import {ValidatorState} from "../../src/pool/ValidatorState.sol";
 import {PoolDefaults} from "../../src/pool/StakingPoolStorage.sol";
@@ -48,8 +50,11 @@ contract PoolHarness is StakingPool {
         return _bufferedAssets();
     }
 
+    /// @dev The price limit follows, as if a report had moved the value.
     function exposed_setClBalanceGwei(uint64 gwei_) external {
+        SharePrice.setLimit(_layout(), 0, 0); // the price before a loss stays the limit, as in a report
         _layout().clBalanceGwei = gwei_;
+        if (SharePrice.coversTickets(_layout(), SharePrice.load(_layout()))) SharePrice.setLimit(_layout(), 0, 0);
     }
 
     function exposed_setDepositedGwei(uint64 totalDeposited, uint64 processed) external {
@@ -74,9 +79,15 @@ contract PoolHarness is StakingPool {
     }
 
     /// @dev Moves buffered CMU to the CL balance, as if staked and processed.
+    /// @dev Counts the validators that hold `amount`: only their stake earns commission (spec 4.2).
     function exposed_moveBufferToCl(uint256 amount) external {
         _layout().accountedBalance -= amount;
         _layout().clBalanceGwei += uint64(amount / 1e9);
+        _layout().stakedValidators += uint32(Math.ceilDiv(amount, 32 ether));
+    }
+
+    function exposed_setStakedValidators(uint32 count) external {
+        _layout().stakedValidators = count;
     }
 
     function exposed_escrowedShares(address account) external view returns (uint256) {
@@ -97,6 +108,7 @@ contract PoolHarness is StakingPool {
 
     function exposed_setAccountedBalance(uint256 value) external {
         _layout().accountedBalance = value;
+        SharePrice.setLimit(_layout(), 0, 0);
     }
 
     function exposed_mint(address account, uint256 shares) external {

@@ -134,6 +134,22 @@ abstract contract StakingPoolStorage is IStakingPool {
         uint32 exitedValidators;
         /// Ids of removed keys that never got a deposit; `addValidators` reuses them, last first.
         uint256[] freeValidatorIds;
+        // Price of free shares (spec 4.2, 5.5).
+        /// Sum of `escrowedShares`: the shares of all pending tickets.
+        uint256 totalEscrowedShares;
+        /// Highest share price until the next value report (spec 5.5), in 1e-36 wei per share.
+        uint256 priceLimit;
+        /// Price that the limit was worked out from, and the rise in wei that the stake could earn, to
+        /// raise the limit when shares leave.
+        uint256 priceLimitBase;
+        uint256 priceLimitRise;
+        /// Part of `unrecognisedAssets` that was in the price before, so it pays no second commission.
+        uint256 chargedUnrecognised;
+        /// Highest `maxAssets` per share of the pending tickets up to `highTicketId`, in 1e-36 wei per share.
+        uint256 highTicketPrice;
+        uint256 highTicketId;
+        /// The same for the tickets after `highTicketId`.
+        uint256 nextHighTicketPrice;
         // Last on purpose: PoolDefaults may grow at its end only while no field follows it.
         PoolDefaults params;
     }

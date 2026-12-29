@@ -6,6 +6,7 @@ import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
 import {IStakingPool} from "../interfaces/IStakingPool.sol";
 import {PoolConstants} from "./PoolConstants.sol";
 import {ReportMath} from "./ReportMath.sol";
+import {SharePrice} from "./SharePrice.sol";
 import {StakingPoolStorage} from "./StakingPoolStorage.sol";
 
 /// @title ReportChecks
@@ -24,6 +25,8 @@ library ReportChecks {
         uint256 post;
         uint256 unrecognised;
         int256 rewards;
+        /// Part of `rewards` that can pay commission, in wei.
+        uint256 earned;
     }
 
     /// @notice Structural checks: a failure reverts and changes nothing. The pool checks the
@@ -98,10 +101,30 @@ library ReportChecks {
         l.lastValueRefSlot = r.refSlot;
 
         applies = true;
-        if (a.rewards > 0) _boundRise(l, a, uint256(r.refSlot - riseBase) * secondsPerSlot);
-        else if (a.rewards < 0) applies = _boundLoss(l, r, a, anchor, secondsPerSlot);
-        if (applies) l.lossSeriesRefSlot = 0;
+        uint256 elapsed = uint256(r.refSlot - riseBase) * secondsPerSlot;
+        uint256 maxRise = SharePrice.maxRise(l, elapsed);
+        if (a.rewards > 0) {
+            _boundRise(a, maxRise);
+            a.earned = Math.min(_takeUncharged(l, a), SharePrice.maxEarned(l, elapsed));
+        }
+        if (a.rewards < 0) applies = _boundLoss(l, r, a, anchor, secondsPerSlot);
+        if (applies) {
+            l.lossSeriesRefSlot = 0;
+            l.chargedUnrecognised = Math.min(l.chargedUnrecognised, a.unrecognised);
+            SharePrice.setLimit(l, maxRise, elapsed);
+        }
         bounded = a;
+    }
+
+    /// @dev Part of the recognised rise that was never in the price before. It comes first; the rest
+    ///      is value that early leavers gave back, and it leaves `chargedUnrecognised`.
+    function _takeUncharged(StakingPoolStorage.Layout storage l, Assessment memory a)
+        private
+        returns (uint256 uncharged)
+    {
+        uint256 rewards = uint256(a.rewards);
+        uncharged = Math.min(rewards, Math.saturatingSub(rewards + a.unrecognised, l.chargedUnrecognised));
+        l.chargedUnrecognised = Math.saturatingSub(l.chargedUnrecognised, rewards - uncharged);
     }
 
     function _checkContinuation(
@@ -122,8 +145,7 @@ library ReportChecks {
 
     /// @dev A stranger can top up a validator or send CMU to the pool, so a rise above the bound
     ///      must not stop reports: it is spread over later ones instead.
-    function _boundRise(StakingPoolStorage.Layout storage l, Assessment memory a, uint256 elapsed) private view {
-        uint256 limit = ReportMath.maxRise(a.pre, l.params.maxRewardAprBps, elapsed, l.params.maxReportGap);
+    function _boundRise(Assessment memory a, uint256 limit) private pure {
         uint256 rise = uint256(a.rewards);
         if (rise <= limit) return;
         a.unrecognised = rise - limit;
