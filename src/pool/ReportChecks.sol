@@ -103,7 +103,7 @@ library ReportChecks {
 
         applies = true;
         uint256 elapsed = uint256(r.refSlot - riseBase) * secondsPerSlot;
-        uint256 maxRise = SharePrice.maxRise(l, elapsed);
+        uint256 maxRise = SharePrice.maxRise(l, elapsed, r.elReceivedWei);
         if (a.rewards > 0) {
             _boundRise(a, maxRise);
             a.earned = Math.min(_takeUncharged(l, a), SharePrice.maxEarned(l, elapsed));
@@ -112,7 +112,7 @@ library ReportChecks {
         if (applies) {
             l.lossSeriesRefSlot = 0;
             l.chargedUnrecognised = Math.min(l.chargedUnrecognised, a.unrecognised);
-            SharePrice.setLimit(l, maxRise, elapsed);
+            SharePrice.setLimit(l, maxRise, elapsed, r.elReceivedWei);
         }
         bounded = a;
     }

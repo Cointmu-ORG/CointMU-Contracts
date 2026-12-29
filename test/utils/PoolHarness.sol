@@ -52,11 +52,11 @@ contract PoolHarness is StakingPool {
 
     /// @dev The price limit follows, as if a report had moved the value.
     function exposed_setClBalanceGwei(uint64 gwei_) external {
-        SharePrice.setLimit(_layout(), 0, 0); // the price before a loss stays the limit, as in a report
+        SharePrice.setLimit(_layout(), 0, 0, 0); // the price before a loss stays the limit, as in a report
         _layout().clBalanceGwei = gwei_;
         _layout().stakeCap = uint256(gwei_) * 1e9; // all of it counts as stake
         _layout().priceStakeCap = uint256(gwei_) * 1e9;
-        if (SharePrice.coversTickets(_layout(), SharePrice.load(_layout()))) SharePrice.setLimit(_layout(), 0, 0);
+        if (SharePrice.coversTickets(_layout(), SharePrice.load(_layout()))) SharePrice.setLimit(_layout(), 0, 0, 0);
     }
 
     function exposed_setDepositedGwei(uint64 totalDeposited, uint64 processed) external {
@@ -84,6 +84,7 @@ contract PoolHarness is StakingPool {
     /// @dev Counts the validators that hold `amount`: only their stake earns commission (spec 4.2).
     function exposed_moveBufferToCl(uint256 amount) external {
         _layout().accountedBalance -= amount;
+        payable(address(0xdead)).transfer(amount); // the CMU leaves the pool, as with a real deposit
         _layout().clBalanceGwei += uint64(amount / 1e9);
         _layout().stakeCap += amount;
         _layout().priceStakeCap += amount;
@@ -120,7 +121,7 @@ contract PoolHarness is StakingPool {
 
     function exposed_setAccountedBalance(uint256 value) external {
         _layout().accountedBalance = value;
-        SharePrice.setLimit(_layout(), 0, 0);
+        SharePrice.setLimit(_layout(), 0, 0, 0);
     }
 
     function exposed_mint(address account, uint256 shares) external {

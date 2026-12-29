@@ -159,8 +159,8 @@ contract ShortDepositsTest is PoolFixture {
         _requestPart(bob);
         _changeCl(-0.1 ether, 0);
         uint256 last = _requestPart(bob);
-        pool.exposed_setAccountedBalance(pool.exposed_accountedBalance() + 960 ether);
         vm.deal(address(pool), address(pool).balance + 960 ether);
+        pool.exposed_setAccountedBalance(pool.exposed_accountedBalance() + 960 ether);
         pool.exposed_setClBalanceGwei(0);
         _changeCl(0, last);
         assertEq(pool.exposed_pendingWithdrawalAssets(), 0);

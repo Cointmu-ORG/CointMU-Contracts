@@ -132,7 +132,6 @@ contract PoolHandler is HandlerBase {
         amount = bound(amount, 0, buffered) / 1e9 * 1e9;
         if (amount == 0) return;
         pool.exposed_moveBufferToCl(amount);
-        vm.deal(address(pool), address(pool).balance - amount);
     }
 
     /// @dev One frame: CL changes by −4…+4 bps (the daily rise bound is about 4 bps), or by
