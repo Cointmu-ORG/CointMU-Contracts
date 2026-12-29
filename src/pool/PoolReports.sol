@@ -119,6 +119,7 @@ abstract contract PoolReports is PoolWithdrawals {
     function _applyReport(OracleReport calldata r, ReportChecks.Assessment memory a) internal {
         Layout storage l = _layout();
         l.accountedBalance += r.elReceivedWei;
+        l.priceStakeCap = Math.saturatingSub(l.priceStakeCap, r.elReceivedWei);
         l.unrecognisedAssets = a.unrecognised.toUint192();
         l.clBalanceGwei = r.clBalanceGwei;
         l.clProcessedDepositsGwei = r.clProcessedDepositsGwei;

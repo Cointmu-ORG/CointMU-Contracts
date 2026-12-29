@@ -181,6 +181,48 @@ contract GuardianReplacementTest is ScenarioBase {
         assertFalse(d.timelock.hasRole(cancellerRole, next));
     }
 
+    function test_renounce_cancellerRoleIsRefused() public {
+        bytes32 cancellerRole = d.timelock.CANCELLER_ROLE();
+        vm.prank(guardian);
+        vm.expectRevert(StakingTimelock.CancellerCannotRenounce.selector);
+        d.timelock.renounceRole(cancellerRole, guardian);
+        assertTrue(d.timelock.hasRole(cancellerRole, guardian));
+    }
+
+    /// @dev The guardian tries to leave the role one second before the replacement is ready.
+    function test_replacement_runsAfterTheGuardianTriedToRenounce() public {
+        _propose();
+        vm.warp(block.timestamp + TIMELOCK_DELAY - 1);
+        bytes memory renounce = abi.encodeCall(d.timelock.renounceRole, (d.timelock.CANCELLER_ROLE(), guardian));
+        vm.startPrank(guardian);
+        pool.pauseReports();
+        (bool isRenounced,) = address(d.timelock).call(renounce);
+        vm.stopPrank();
+        assertFalse(isRenounced);
+
+        vm.warp(block.timestamp + 1);
+        _replace();
+        assertEq(pool.guardian(), next);
+        assertFalse(pool.reportsPaused());
+        assertFalse(d.timelock.hasRole(d.timelock.CANCELLER_ROLE(), guardian));
+        assertTrue(d.timelock.hasRole(d.timelock.CANCELLER_ROLE(), next));
+    }
+
+    function test_renounce_otherRolesStillCan() public {
+        StakingTimelock timelock =
+            new StakingTimelock(TIMELOCK_DELAY, new address[](0), new address[](0), address(this));
+        bytes32 adminRole = timelock.DEFAULT_ADMIN_ROLE();
+        assertTrue(timelock.hasRole(adminRole, address(this)));
+        timelock.renounceRole(adminRole, address(this));
+        assertFalse(timelock.hasRole(adminRole, address(this)));
+    }
+
+    function test_revoke_timelockCanRemoveTheCancellerRole() public {
+        bytes32 cancellerRole = d.timelock.CANCELLER_ROLE();
+        _governance(address(d.timelock), 0, abi.encodeCall(d.timelock.revokeRole, (cancellerRole, guardian)));
+        assertFalse(d.timelock.hasRole(cancellerRole, guardian));
+    }
+
     function test_replacement_runsUntilTheWindowEnds() public {
         _propose();
         vm.warp(block.timestamp + TIMELOCK_DELAY + d.timelock.REPLACEMENT_WINDOW() - 1);

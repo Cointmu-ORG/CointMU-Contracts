@@ -226,6 +226,34 @@ contract PoolValidatorsTest is PoolFixture {
         assertEq(uint8(_status(0)), uint8(IStakingPool.ValidatorStatus.Confirmed));
     }
 
+    function test_confirmedKey_canBeListedAsInvalidUntilItIsStaked() public {
+        uint256[] memory ids = _confirmed(2);
+        vm.prank(operator);
+        pool.stake(_one(ids[1]));
+        IStakingPool.OracleReport memory r = _reportAfter(1 days);
+        r.invalidValidatorIds = _one(ids[0]);
+        _submit(r);
+        assertEq(uint8(_status(0)), uint8(IStakingPool.ValidatorStatus.Invalid));
+        (, uint32 pending,) = pool.exposed_validatorCounts();
+        assertEq(pending, 0);
+        vm.prank(operator);
+        vm.expectRevert();
+        pool.stake(_one(ids[0]));
+
+        r = _reportAfter(1 days);
+        r.invalidValidatorIds = _one(ids[1]);
+        vm.prank(oracle);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                IStakingPool.ReportOutOfBounds.selector,
+                keccak256("VALIDATOR_STATUS"),
+                ids[1],
+                uint256(IStakingPool.ValidatorStatus.Staked)
+            )
+        );
+        pool.submitReport(r);
+    }
+
     function test_removedKey_cannotBeConfirmed() public {
         _add(1);
         _remove(_one(0));

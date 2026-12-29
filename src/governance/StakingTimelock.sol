@@ -29,6 +29,8 @@ contract StakingTimelock is TimelockController {
     event GuardianReplaced(bytes32 indexed replacementId, address indexed oldGuardian, address indexed newGuardian);
 
     error InvalidGuardian(address guardian);
+    /// @notice The canceller role ends only through `replaceGuardian` or a timelock operation.
+    error CancellerCannotRenounce();
     error ReplacementAlreadyProposed(bytes32 replacementId);
     /// @notice `readyAt` is 0 if the replacement was never proposed.
     error ReplacementNotReady(bytes32 replacementId, uint256 readyAt);
@@ -89,6 +91,13 @@ contract StakingTimelock is TimelockController {
             // slither-disable-next-line calls-loop (triaged in docs/static-analysis.md)
             IStakingPool(pools[i]).setRole(PoolConstants.ROLE_GUARDIAN, newGuardian);
         }
+    }
+
+    /// @notice Gives up a role of the caller. Refused for the canceller role: `replaceGuardian` needs
+    ///         the old guardian to hold it, so the guardian could stop its replacement by leaving.
+    function renounceRole(bytes32 role, address callerConfirmation) public override {
+        if (role == CANCELLER_ROLE) revert CancellerCannotRenounce();
+        super.renounceRole(role, callerConfirmation);
     }
 
     function hashReplacement(address oldGuardian, address newGuardian, address[] calldata pools)

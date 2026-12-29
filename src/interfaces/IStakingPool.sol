@@ -160,7 +160,8 @@ interface IStakingPool {
         /// together hold at most 300 ids (ReportOutOfBounds "VALIDATOR_COUNT"); a larger batch
         /// is split into a value report and continuations (spec 5.3).
         uint256[] confirmedValidatorIds;
-        /// Predeposited validators with foreign credentials or an invalid deposit.
+        /// Predeposited validators with foreign credentials or an invalid deposit. Also Confirmed ones
+        /// that an earlier report listed by mistake.
         uint256[] invalidValidatorIds;
         /// Validators that are fully withdrawn (balance swept to the pool), and slashed ones as soon
         /// as the slashing is seen: their balance still counts in clBalanceGwei (spec 5.8).
@@ -374,9 +375,10 @@ interface IStakingPool {
     /// @notice The call to the EIP-7002 withdrawal request contract failed.
     error ExitRequestFailed(uint256 validatorId);
     /// @notice Forced exits are not allowed now. If the queue is covered or still too young,
-    ///         `eligibleAt` is `forcedExitEligibleAt()`. If every Staked validator is too young
-    ///         or in the partial cooldown, it is the earliest time one becomes selectable (Unix
-    ///         seconds), or 0 if there is no Staked validator.
+    ///         `eligibleAt` is `forcedExitEligibleAt()`. If every Staked validator is too young,
+    ///         or those with the fewest dropped requests are in the partial cooldown, it is the
+    ///         earliest time one becomes selectable (Unix seconds), or 0 if there is no Staked
+    ///         validator.
     error ForcedExitNotAllowed(uint64 eligibleAt);
     /// @notice A partial withdrawal while pending withdrawals exceed the buffer plus exits in
     ///         flight (32 CMU each). The beacon chain ignores a full exit while a partial is

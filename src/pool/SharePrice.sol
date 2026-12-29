@@ -86,14 +86,20 @@ library SharePrice {
         return Math.mulDiv(assets, priceShares, priceAssets);
     }
 
-    /// @notice Largest rise a report may recognise after `elapsed` seconds (spec 5.5).
-    /// @dev The bound is a share of the value that can earn: that of the free shares, plus the
-    ///      tickets that wait for validators. CMU that only waits in the buffer to be paid out earns
-    ///      nothing. Counting it would let one large ticket lift the price of the other shares.
-    function maxRise(StakingPoolStorage.Layout storage l, uint256 elapsed) internal view returns (uint256) {
+    /// @notice Largest rise a report may recognise after `elapsed` seconds (spec 5.5). `passed` is its
+    ///         `elReceivedWei`.
+    /// @dev While tickets wait, the bound is a share of the free shares' value, or of the stake if
+    ///      that is more: the stake of tickets that wait for validators still earns. CMU that only
+    ///      waits in the buffer earns nothing. Counting it would let one large ticket lift the price
+    ///      of the other shares.
+    function maxRise(StakingPoolStorage.Layout storage l, uint256 elapsed, uint256 passed)
+        internal
+        view
+        returns (uint256)
+    {
         Totals memory t = load(l);
         uint256 base = t.assets;
-        if (t.pending != 0) base = Math.min(base, _freeAssets(t) + Math.min(t.pending, _stake(l)));
+        if (t.pending != 0) base = Math.min(base, Math.max(_freeAssets(t), _pricedStake(l, passed)));
         return ReportMath.maxRise(base, l.params.maxRewardAprBps, elapsed, l.params.maxReportGap);
     }
 
@@ -105,10 +111,14 @@ library SharePrice {
 
     /// @notice Sets the highest price until the next value report: the price now plus `rise` for the
     ///         free shares. `elapsed` is the time that `rise` was worked out for.
-    function setLimit(StakingPoolStorage.Layout storage l, uint256 rise, uint256 elapsed) internal {
+    function setLimit(StakingPoolStorage.Layout storage l, uint256 rise, uint256 elapsed, uint256 passed) internal {
         Totals memory t = load(l);
         l.priceLimitBase = priceCeil(t);
-        l.priceLimitRise = maxEarned(l, elapsed);
+        uint256 stake = _stake(l);
+        l.priceLimitRise =
+            ReportMath.maxRise(_pricedStake(l, passed), l.params.maxRewardAprBps, elapsed, l.params.maxReportGap);
+        l.stakeCap = stake + maxEarned(l, elapsed);
+        l.priceStakeCap = Math.min(stake, l.priceStakeCap) + l.priceLimitRise;
         uint256 limit = l.priceLimitBase + _perFreeShare(t, rise);
         // While tickets share a loss the quote is too low (see coversTickets), and finalizing them corrects it.
         l.priceLimit = coversTickets(l, t) ? limit : Math.max(limit, l.priceLimit);
@@ -144,11 +154,20 @@ library SharePrice {
         return Math.mulDiv(assets, PoolConstants.PRICE_LIMIT_SCALE, freeShares, Math.Rounding.Ceil);
     }
 
+    /// @dev What the validators hold, also the part that is not in the price yet. `stakeCap` leaves out a
+    ///      rise that only a large deposit in the buffer made possible. The validator counts play no
+    ///      part: they come from the oracle's lists.
     function _stake(StakingPoolStorage.Layout storage l) private view returns (uint256) {
-        uint256 principal = (uint256(l.stakedValidators) + l.exitingValidators) * PoolConstants.STAKE_PER_VALIDATOR_GWEI
-            * PoolConstants.WEI_PER_GWEI;
-        // 0x02 validators compound, so what the pool holds outside the buffer can be more.
-        return Math.max(principal, Math.saturatingSub(totalAssets(l), l.accountedBalance - l.reservedAssets));
+        uint256 value =
+            (uint256(l.clBalanceGwei) + l.totalDepositedGwei - l.clProcessedDepositsGwei) * PoolConstants.WEI_PER_GWEI;
+        return Math.min(value, l.stakeCap);
+    }
+
+    /// @dev Stake that can lift the price. CMU that arrived but that no report has passed on may come from an
+    ///      exit, so it does not count. `passed` is the `elReceivedWei` of this report.
+    function _pricedStake(StakingPoolStorage.Layout storage l, uint256 passed) private view returns (uint256) {
+        uint256 leftOut = address(this).balance - l.accountedBalance - passed;
+        return Math.min(_stake(l), Math.saturatingSub(l.priceStakeCap, leftOut));
     }
 
     function _freeAssets(Totals memory t) private pure returns (uint256) {

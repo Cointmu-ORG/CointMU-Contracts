@@ -33,6 +33,8 @@ struct ExitClock {
     uint64 stakedAt;
     /// Slot of the last partial withdrawal request; 0 = never (spec 7.1 rule 8).
     uint64 lastPartialSlot;
+    /// Exit requests that a report dropped: forced exits pick the fewest first (spec 7.1 rule 5).
+    uint32 drops;
 }
 
 /// @notice What an account paid for its free shares. Zero for shares minted as commission.
@@ -152,6 +154,11 @@ abstract contract StakingPoolStorage is IStakingPool {
         uint256 highTicketId;
         /// The same for the tickets after `highTicketId`.
         uint256 nextHighTicketPrice;
+        /// Most validator value that counts as stake: every deposit to a validator, and at each
+        /// value report the stake plus what it could earn.
+        uint256 stakeCap;
+        /// The same for the rise of the price. CMU that arrives lowers it, since the validators no longer hold it.
+        uint256 priceStakeCap;
         // Last on purpose: PoolDefaults may grow at its end only while no field follows it.
         PoolDefaults params;
     }

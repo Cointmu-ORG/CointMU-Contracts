@@ -42,7 +42,8 @@ library ReportChecks {
         if (r.refSlot > currentSlot) {
             revert IStakingPool.ReportOutOfBounds(PoolConstants.CHECK_REF_SLOT_IN_FUTURE, r.refSlot, currentSlot);
         }
-        if (r.clProcessedDepositsGwei < l.clProcessedDepositsGwei || r.clProcessedDepositsGwei > l.totalDepositedGwei) {
+        // Less than the last report is valid: it corrects a report that counted deposits too early.
+        if (r.clProcessedDepositsGwei > l.totalDepositedGwei) {
             revert IStakingPool.ReportOutOfBounds(
                 PoolConstants.CHECK_PROCESSED_DEPOSITS, r.clProcessedDepositsGwei, l.totalDepositedGwei
             );
@@ -102,7 +103,7 @@ library ReportChecks {
 
         applies = true;
         uint256 elapsed = uint256(r.refSlot - riseBase) * secondsPerSlot;
-        uint256 maxRise = SharePrice.maxRise(l, elapsed);
+        uint256 maxRise = SharePrice.maxRise(l, elapsed, r.elReceivedWei);
         if (a.rewards > 0) {
             _boundRise(a, maxRise);
             a.earned = Math.min(_takeUncharged(l, a), SharePrice.maxEarned(l, elapsed));
@@ -111,7 +112,7 @@ library ReportChecks {
         if (applies) {
             l.lossSeriesRefSlot = 0;
             l.chargedUnrecognised = Math.min(l.chargedUnrecognised, a.unrecognised);
-            SharePrice.setLimit(l, maxRise, elapsed);
+            SharePrice.setLimit(l, maxRise, elapsed, r.elReceivedWei);
         }
         bounded = a;
     }

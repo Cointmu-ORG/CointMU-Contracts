@@ -64,16 +64,174 @@ contract SharePriceTest is PoolFixture {
         assertApproxEqAbs(pool.poolSummary().unrecognisedAssets, 50 ether - limit, 1);
     }
 
-    /// @dev Tickets that wait for validators still earn, for the free shares: nothing is put off.
-    function test_riseBound_countsTicketsThatWaitForValidators() public {
+    /// @dev Tickets that wait for validators still earn, for the free shares: the bound is that of the
+    ///      stake. A ticket that waits in the buffer does not add to it.
+    function test_riseBound_isThatOfTheStakeWhileTicketsWait() public {
+        _stake10();
+        _requestAll(bob);
+        address carol = makeAddr("carol");
+        vm.deal(carol, 1000 ether);
+        _deposit(carol, 1000 ether);
+        _requestAll(carol);
+        IStakingPool.OracleReport memory r = _reportAfter(1 days);
+        uint256 limit = uint256(320 ether) * 1500 * (7 days) / (10_000 * 365 days); // 320 staked, 100 free
+        r.clBalanceGwei += uint64(limit / 1e9) + 1e9;
+        _submit(r);
+        assertApproxEqAbs(pool.poolSummary().unrecognisedAssets, 1 ether, 1e9);
+        assertApproxEqAbs(pool.convertToAssets(pool.sharesOf(alice)), 99 ether + limit * 99 / 100, 1e10);
+    }
+
+    /// @dev A large deposit in the buffer allows a larger rise, but that rise is not stake: when the
+    ///      deposit leaves, the price of the others rises by what 10 validators can earn.
+    function test_stake_growsByNoMoreThanItCanEarn() public {
+        _stake10();
+        _requestAll(bob);
+        address carol = makeAddr("carol");
+        vm.deal(carol, 1_000_000 ether);
+        _deposit(carol, 1_000_000 ether);
+        _submitGain(1000e9);
+        assertGt(pool.totalAssets(), 1_000_900 ether);
+
+        uint256 price = pool.convertToAssets(SHARES);
+        _submitGain(1000e9);
+        _requestAll(carol);
+        uint256 earned = uint256(322 ether) * 1500 * (1 days) / (10_000 * 365 days); // 320, plus 8 days
+        assertLe(pool.convertToAssets(SHARES) - price, price * earned / 99 ether);
+    }
+
+    /// @dev CMU sent to the pool is not in the price at once, but it does not lower the stake either.
+    function test_stake_isNotLoweredByAGift() public {
+        _stake10();
+        _requestAll(bob);
+        pool.exposed_setClBalanceGwei(960e9); // compounded to three times the deposits
+        uint256 capBefore = pool.exposed_stakeCap();
+        IStakingPool.OracleReport memory r = _reportAfter(1 days);
+        vm.deal(address(pool), address(pool).balance + 900 ether);
+        r.elReceivedWei = 900 ether;
+        _submit(r);
+        assertGt(pool.poolSummary().unrecognisedAssets, 890 ether);
+        _submitGain(0);
+        assertGe(pool.exposed_stakeCap(), capBefore);
+    }
+
+    /// @dev The counts come from the oracle's lists, so they do not move the bound.
+    function test_stake_doesNotFollowTheValidatorCounts() public {
+        _stake10();
+        _requestAll(bob);
+        pool.exposed_setStakedValidators(1000);
+        IStakingPool.OracleReport memory r = _reportAfter(1 days);
+        uint256 limit = uint256(320 ether) * 1500 * (7 days) / (10_000 * 365 days);
+        r.clBalanceGwei += 100e9;
+        _submit(r);
+        assertApproxEqAbs(pool.poolSummary().unrecognisedAssets, 100 ether - limit, 1);
+    }
+
+    /// @dev CMU came back from 9 of 10 validators, but the reports keep their balance. The price follows
+    ///      what is left.
+    function test_riseBound_leavesOutStakeWhoseCmuArrived() public {
         _stake10();
         _requestAll(bob);
         IStakingPool.OracleReport memory r = _reportAfter(1 days);
-        uint256 limit = uint256(420 ether) * 1500 * (7 days) / (10_000 * 365 days); // 100 free + 320 staked
-        r.clBalanceGwei += uint64(limit / 1e9);
+        vm.deal(address(pool), address(pool).balance + 288 ether);
+        r.elReceivedWei = 288 ether;
         _submit(r);
-        assertEq(pool.poolSummary().unrecognisedAssets, 0);
-        assertApproxEqAbs(pool.convertToAssets(pool.sharesOf(alice)), 99 ether + limit * 99 / 100, 1e10);
+        uint256 left = 32 ether + uint256(320 ether) * 1500 * (7 days) / (10_000 * 365 days);
+        assertEq(pool.exposed_priceStakeCap(), left);
+
+        uint256 free = pool.totalAssets() - 400 ether;
+        uint256 pre = pool.totalAssets();
+        _submitGain(100e9);
+        assertApproxEqAbs(pool.totalAssets() - pre, free * 1500 * (1 days) / (10_000 * 365 days), 1);
+    }
+
+    /// @dev The same when the reports do not mention the CMU that arrived: the pool sees its own balance.
+    function test_riseBound_leavesOutCmuThatNoReportPassedOn() public {
+        _stake10();
+        _requestAll(bob);
+        vm.deal(address(pool), address(pool).balance + 288 ether);
+        uint256 pre = pool.totalAssets();
+        _submitGain(100e9);
+        uint256 rise = uint256(100 ether) * 1500 * (7 days) / (10_000 * 365 days); // 100 free, 32 staked
+        assertApproxEqAbs(pool.totalAssets() - pre, rise, 1);
+        uint256 cap = 320 ether + uint256(32 ether) * 1500 * (7 days) / (10_000 * 365 days);
+        assertEq(pool.exposed_priceStakeCap(), cap, "only CMU that a report passes on lowers it for good");
+
+        pre = pool.totalAssets();
+        _submitGain(100e9);
+        assertApproxEqAbs(pool.totalAssets() - pre, (pre - 400 ether) * 1500 * (1 days) / (10_000 * 365 days), 1);
+    }
+
+    /// @dev A large deposit that leaves early after an exit: the price of the others rises by what the
+    ///      validators that are left can earn.
+    function test_priceLimit_followsTheStakeThatIsLeft() public {
+        _stake10();
+        _requestAll(bob);
+        IStakingPool.OracleReport memory r = _reportAfter(1 days);
+        vm.deal(address(pool), address(pool).balance + 288 ether);
+        r.elReceivedWei = 288 ether;
+        _submit(r);
+        address carol = makeAddr("carol");
+        vm.deal(carol, 1000 ether);
+        _deposit(carol, 1000 ether);
+        uint256 price = pool.convertToAssets(SHARES);
+        _submitGain(100e9);
+        _requestAll(carol);
+        // The bound of 1100 free CMU at the report. What 33 CMU earn is less, also for 100 CMU alone.
+        assertLe(pool.convertToAssets(SHARES) - price, price * 1500 * (1 days) / (10_000 * 365 days) + 1e9);
+        _submitGain(0);
+        assertLt(pool.exposed_priceStakeCap(), 33 ether, "stays down in later reports");
+    }
+
+    /// @dev The same when the report leaves out the CMU that arrived.
+    function test_priceLimit_leavesOutCmuThatNoReportPassedOn() public {
+        _stake10();
+        _requestAll(bob);
+        _submitGain(0);
+        address carol = makeAddr("carol");
+        vm.deal(carol, 1000 ether);
+        _deposit(carol, 1000 ether);
+        vm.deal(address(pool), address(pool).balance + 288 ether);
+        uint256 price = pool.convertToAssets(SHARES);
+        _submitGain(100e9);
+        _requestAll(carol);
+        assertLe(pool.convertToAssets(SHARES) - price, price * 1500 * (1 days) / (10_000 * 365 days) + 1e9);
+    }
+
+    /// @dev A loss lowers both caps with the stake.
+    function test_stakeCaps_fallWithALoss() public {
+        _stake10();
+        _submitGain(-10e9);
+        _submitGain(0);
+        uint256 cap = 310 ether + uint256(310 ether) * 1500 * (1 days) / (10_000 * 365 days);
+        assertEq(pool.exposed_stakeCap(), cap);
+        assertEq(pool.exposed_priceStakeCap(), cap);
+    }
+
+    /// @dev Real deposits: each one adds to the cap, and a report adds what the stake can earn.
+    function test_stakeCap_isDepositsPlusWhatTheyCanEarn() public {
+        (bytes[] memory pubkeys, bytes[] memory signatures) = _keys(2, 1);
+        uint256[] memory ids = new uint256[](2);
+        ids[1] = 1;
+        vm.startPrank(operator);
+        pool.addValidators(pubkeys, signatures);
+        pool.predeposit(ids);
+        vm.stopPrank();
+        assertEq(pool.exposed_stakeCap(), 2 ether);
+
+        IStakingPool.OracleReport memory r = _reportAfter(1 days);
+        r.clBalanceGwei = 2e9;
+        r.clProcessedDepositsGwei = 2e9;
+        r.confirmedValidatorIds = ids;
+        _submit(r);
+        uint256 cap = 2 ether + uint256(2 ether) * 1500 * (7 days) / (10_000 * 365 days);
+        assertEq(pool.exposed_stakeCap(), cap);
+
+        vm.prank(operator);
+        pool.stake(ids);
+        assertEq(pool.exposed_stakeCap(), cap + 62 ether);
+        assertEq(pool.exposed_priceStakeCap(), cap + 62 ether);
+        _submitGain(0);
+        assertEq(pool.exposed_stakeCap(), 64 ether + uint256(64 ether) * 1500 * (1 days) / (10_000 * 365 days));
     }
 
     /// @dev The older ticket gave up rewards, so the pool still covers all tickets together, but not
@@ -118,7 +276,7 @@ contract SharePriceTest is PoolFixture {
         pool.deposit{value: 1000 ether}();
 
         pool.exposed_setClBalanceGwei(0); // every validator left
-        vm.deal(address(pool), 519 ether);
+        vm.deal(address(pool), pool.exposed_accountedBalance() + 339 ether);
         pool.exposed_setAccountedBalance(pool.exposed_accountedBalance() + 339 ether);
         pool.exposed_finalizeUpTo(first);
         assertGt(pool.convertToAssets(pool.getWithdrawalRequest(second).shares), 110 ether);

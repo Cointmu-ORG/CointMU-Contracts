@@ -440,20 +440,22 @@ contract UpgradeTest is SystemContracts {
         assertGt(_word(41), 0, "highTicketPrice");
         assertEq(_word(42), 2, "highTicketId");
         assertEq(_word(43), 0, "nextHighTicketPrice");
+        assertGt(_word(44), 0, "stakeCap");
+        assertGt(_word(45), 0, "priceStakeCap");
         // Parameters, last on purpose.
         assertEq(
-            _word(44),
+            _word(46),
             uint256(d.commissionTimelock) | (uint256(d.forcedExitDelay) << 64) | (uint256(d.bufferTargetBps) << 128)
                 | (uint256(d.vettedKeyLimit) << 144) | (uint256(d.maxRewardAprBps) << 176)
                 | (uint256(d.maxLossBps) << 208),
             "params word 0"
         );
         assertEq(
-            _word(45),
+            _word(47),
             uint256(d.maxReportGap) | (uint256(d.lossConfirmSlots) << 64) | (uint256(d.minExitAge) << 128)
                 | (uint256(d.exitRequestTimeout) << 192),
             "params word 1"
         );
-        assertEq(_word(46), 0, "nothing after params");
+        assertEq(_word(48), 0, "nothing after params");
     }
 }

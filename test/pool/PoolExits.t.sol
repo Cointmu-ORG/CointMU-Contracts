@@ -485,6 +485,202 @@ contract PoolExitsTest is PoolFixture {
         assertEq(requests.requestCount(), 2);
     }
 
+    /// @dev The beacon chain ignored the exit of the first validator: the next call takes another one,
+    ///      and a new request for the first one does not count as an exit on its way.
+    function test_forced_picksAnotherValidatorAfterADroppedExit() public {
+        _staked(2);
+        _queue(10 ether);
+        vm.warp(block.timestamp + 3 days);
+        vm.prank(bob);
+        pool.triggerForcedExits{value: FEE}(1, FEE);
+        IStakingPool.OracleReport memory r = _reportAfter((5 + 225) * EPOCH_SECONDS);
+        r.droppedExitValidatorIds = _one(0);
+        _submit(r);
+
+        vm.deal(operator, FEE);
+        vm.prank(operator);
+        pool.requestValidatorExits{value: FEE}(_one(0), FEE);
+        assertEq(uint8(_status(0)), uint8(IStakingPool.ValidatorStatus.Staked));
+        assertEq(pool.forcedExitCount(), 1);
+        vm.prank(bob);
+        pool.triggerForcedExits{value: FEE}(1, FEE);
+        assertEq(uint8(_status(0)), uint8(IStakingPool.ValidatorStatus.Staked));
+        assertEq(uint8(_status(1)), uint8(IStakingPool.ValidatorStatus.ExitRequested));
+    }
+
+    /// @dev Two validators the beacon chain never exits: the third one is asked after both were
+    ///      dropped, however long the first one has rested.
+    function test_forced_reachesEveryValidatorBeforeADroppedOne() public {
+        _staked(3);
+        _queue(10 ether);
+        vm.warp(block.timestamp + 3 days);
+        for (uint256 id; id < 2; ++id) {
+            vm.prank(bob);
+            pool.triggerForcedExits{value: FEE}(1, FEE);
+            assertEq(uint8(_status(id)), uint8(IStakingPool.ValidatorStatus.ExitRequested));
+            IStakingPool.OracleReport memory r = _reportAfter((5 + 225) * EPOCH_SECONDS);
+            r.droppedExitValidatorIds = _one(id);
+            _submit(r);
+            vm.warp(block.timestamp + PARTIAL_COOLDOWN_SLOTS * SECONDS_PER_SLOT);
+        }
+        vm.prank(bob);
+        pool.triggerForcedExits{value: FEE}(1, FEE);
+        assertEq(uint8(_status(2)), uint8(IStakingPool.ValidatorStatus.ExitRequested));
+    }
+
+    /// @dev The other validator still rests after a partial: the call waits for it and does not take
+    ///      the one whose exit was dropped.
+    function test_forced_waitsForARestingValidatorBeforeADroppedOne() public {
+        _staked(2);
+        _queue(10 ether);
+        vm.warp(block.timestamp + 3 days);
+        vm.prank(bob);
+        pool.triggerForcedExits{value: FEE}(1, FEE);
+        IStakingPool.OracleReport memory r = _reportAfter((5 + 225) * EPOCH_SECONDS);
+        r.droppedExitValidatorIds = _one(0);
+        vm.deal(operator, FEE);
+        vm.prank(operator);
+        pool.requestPartialWithdrawal{value: FEE}(1, 1e9, FEE);
+        uint256 readyAt = block.timestamp + PARTIAL_COOLDOWN_SLOTS * SECONDS_PER_SLOT;
+        _submit(r);
+
+        vm.prank(bob);
+        vm.expectRevert(abi.encodeWithSelector(IStakingPool.ForcedExitNotAllowed.selector, readyAt));
+        pool.triggerForcedExits{value: FEE}(1, FEE);
+        vm.warp(readyAt);
+        vm.prank(bob);
+        pool.triggerForcedExits{value: FEE}(1, FEE);
+        assertEq(uint8(_status(0)), uint8(IStakingPool.ValidatorStatus.Staked));
+        assertEq(uint8(_status(1)), uint8(IStakingPool.ValidatorStatus.ExitRequested));
+    }
+
+    function _setDrops(uint32 first, uint32 second, uint32 third) internal {
+        pool.exposed_setDrops(0, first);
+        pool.exposed_setDrops(1, second);
+        pool.exposed_setDrops(2, third);
+    }
+
+    /// @dev Every validator had a dropped exit request: the one with the fewest is next, and each call
+    ///      takes only validators with the same number.
+    function test_forced_picksTheFewestDropsFirst() public {
+        _staked(3);
+        _queue(90 ether);
+        vm.warp(block.timestamp + 3 days);
+        _setDrops(2, 1, 1);
+        vm.deal(bob, 1 ether);
+        vm.prank(bob);
+        pool.triggerForcedExits{value: 3 * FEE}(3, FEE);
+        assertEq(uint8(_status(0)), uint8(IStakingPool.ValidatorStatus.Staked));
+        assertEq(uint8(_status(1)), uint8(IStakingPool.ValidatorStatus.ExitRequested));
+        assertEq(uint8(_status(2)), uint8(IStakingPool.ValidatorStatus.ExitRequested));
+        vm.prank(bob);
+        pool.triggerForcedExits{value: FEE}(3, FEE);
+        assertEq(uint8(_status(0)), uint8(IStakingPool.ValidatorStatus.ExitRequested));
+    }
+
+    /// @dev Each dropped request counts: a validator dropped twice comes after one dropped once.
+    function test_forced_everyDropCounts() public {
+        _staked(2);
+        _queue(10 ether);
+        vm.warp(block.timestamp + 3 days);
+        pool.exposed_setDrops(0, 1);
+        pool.exposed_setDrops(1, 1);
+        vm.prank(bob);
+        pool.triggerForcedExits{value: FEE}(1, FEE);
+        IStakingPool.OracleReport memory r = _reportAfter((5 + 225) * EPOCH_SECONDS);
+        r.droppedExitValidatorIds = _one(0);
+        _submit(r);
+        vm.prank(bob);
+        pool.triggerForcedExits{value: FEE}(1, FEE);
+        assertEq(uint8(_status(1)), uint8(IStakingPool.ValidatorStatus.ExitRequested));
+    }
+
+    /// @dev The named time is that of the validator with the fewest drops, also when it is young and
+    ///      its rest after a partial ends later than its age.
+    function test_forced_namesTheTimeOfTheFewestDrops() public {
+        _staked(3);
+        _queue(10 ether);
+        vm.warp(block.timestamp + 3 days);
+        _setDrops(1, 0, 1);
+        uint64 slot = uint64((block.timestamp - GENESIS_TIME) / SECONDS_PER_SLOT);
+        pool.exposed_setLastPartialSlot(0, slot - 100);
+        pool.exposed_setLastPartialSlot(1, slot);
+        pool.exposed_setStakedAt(1, uint64(block.timestamp - 1 hours));
+        vm.prank(bob);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                IStakingPool.ForcedExitNotAllowed.selector,
+                GENESIS_TIME + (slot + PARTIAL_COOLDOWN_SLOTS) * SECONDS_PER_SLOT
+            )
+        );
+        pool.triggerForcedExits{value: FEE}(1, FEE);
+    }
+
+    /// @dev A new validator is too young to exit. The others do not wait for it.
+    function test_forced_doesNotWaitForAYoungValidator() public {
+        _staked(3);
+        _queue(10 ether);
+        vm.warp(block.timestamp + 3 days);
+        _setDrops(1, 1, 0);
+        pool.exposed_setStakedAt(2, uint64(block.timestamp));
+        vm.prank(bob);
+        pool.triggerForcedExits{value: FEE}(1, FEE);
+        assertEq(uint8(_status(0)), uint8(IStakingPool.ValidatorStatus.ExitRequested));
+    }
+
+    /// @dev One of two equal validators rests after a partial: the other one is taken. If both rest,
+    ///      the error names the time when the first of them is ready.
+    function test_forced_restingValidatorHoldsBackOnlyMoreDrops() public {
+        _staked(3);
+        _queue(10 ether);
+        vm.warp(block.timestamp + 3 days);
+        _setDrops(1, 1, 2);
+        uint64 slot = uint64((block.timestamp - GENESIS_TIME) / SECONDS_PER_SLOT);
+        pool.exposed_setLastPartialSlot(0, slot);
+        uint256 snapshot = vm.snapshotState();
+        vm.prank(bob);
+        pool.triggerForcedExits{value: FEE}(1, FEE);
+        assertEq(uint8(_status(1)), uint8(IStakingPool.ValidatorStatus.ExitRequested));
+
+        vm.revertToState(snapshot);
+        pool.exposed_setLastPartialSlot(1, slot - 100);
+        uint256 readyAt = GENESIS_TIME + (slot - 100 + PARTIAL_COOLDOWN_SLOTS) * SECONDS_PER_SLOT;
+        vm.prank(bob);
+        vm.expectRevert(abi.encodeWithSelector(IStakingPool.ForcedExitNotAllowed.selector, readyAt));
+        pool.triggerForcedExits{value: FEE}(1, FEE);
+    }
+
+    /// @dev The key that reuses the slot of a removed one starts without drops.
+    function test_stake_startsWithoutDrops() public {
+        _staked(1);
+        pool.exposed_setDrops(0, 1);
+        pool.exposed_setValidatorStatus(0, IStakingPool.ValidatorStatus.Confirmed);
+        _deposit(alice, 60 ether);
+        vm.prank(operator);
+        pool.stake(_one(0));
+        vm.warp(block.timestamp + 3 days);
+        vm.deal(operator, FEE);
+        vm.prank(operator);
+        pool.requestValidatorExits{value: FEE}(_one(0), FEE);
+        assertEq(uint8(_status(0)), uint8(IStakingPool.ValidatorStatus.ExitRequested));
+    }
+
+    /// @dev Undoing a wrong exited listing is no ignored request: a new exit request counts at once.
+    function test_requestExit_countsAfterAWrongExitedListingWasUndone() public {
+        _staked(1);
+        vm.warp(block.timestamp + 3 days);
+        IStakingPool.OracleReport memory r = _reportAfter(1 days);
+        r.exitedValidatorIds = _one(0);
+        _submit(r);
+        r = _reportAfter((5 + 225) * EPOCH_SECONDS);
+        r.droppedExitValidatorIds = _one(0);
+        _submit(r);
+        vm.deal(operator, FEE);
+        vm.prank(operator);
+        pool.requestValidatorExits{value: FEE}(_one(0), FEE);
+        assertEq(uint8(_status(0)), uint8(IStakingPool.ValidatorStatus.ExitRequested));
+    }
+
     function test_forced_worksWhilePausedAndHeld() public {
         _staked(1);
         _queue(10 ether);

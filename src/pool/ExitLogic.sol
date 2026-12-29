@@ -2,6 +2,7 @@
 pragma solidity 0.8.39;
 
 import {IStakingPool} from "../interfaces/IStakingPool.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {PoolConstants} from "./PoolConstants.sol";
 import {ExitClock, StakingPoolStorage} from "./StakingPoolStorage.sol";
 import {ValidatorState} from "./ValidatorState.sol";
@@ -39,9 +40,11 @@ library ExitLogic {
             }
             // A repeat request keeps updatedAt: EXIT_REQUEST_TIMEOUT counts from the first one, so a
             // new request cannot make a report that lists the exit as dropped revert.
-            uint256 readyAt = _exitReadyAt(l, id, genesisTime, secondsPerSlot);
+            // One that ignored a request before counts only when the forced path picks it.
+            ExitClock memory clock = l.exitClocks[id];
+            bool isCounted = status == IStakingPool.ValidatorStatus.Staked && (isForced || clock.drops == 0);
             // slither-disable-next-line timestamp (triaged in docs/static-analysis.md)
-            if (status == IStakingPool.ValidatorStatus.Staked && readyAt <= block.timestamp) {
+            if (isCounted && _exitReadyAt(clock, l.params.minExitAge, genesisTime, secondsPerSlot) <= block.timestamp) {
                 l.setStatus(id, IStakingPool.ValidatorStatus.ExitRequested);
             }
             // slither-disable-next-line reentrancy-events (triaged in docs/static-analysis.md)
@@ -61,7 +64,8 @@ library ExitLogic {
 
     /// @notice Up to `count` Staked validators the beacon chain would exit now, lowest ids first:
     ///         staked at least `minExitAge` ago and without a partial withdrawal requested in the
-    ///         last PARTIAL_EXIT_COOLDOWN_SLOTS (spec 7.1 rules 5 and 8).
+    ///         last PARTIAL_EXIT_COOLDOWN_SLOTS. Only those with the fewest dropped exit requests
+    ///         count, also while one of them still rests after a partial (spec 7.1 rules 5 and 8).
     /// @return ids The selected validators.
     /// @return nextEligibleAt When none is found: the earliest time a skipped Staked validator
     ///         becomes selectable (Unix seconds); 0 if there is no Staked validator.
@@ -74,19 +78,30 @@ library ExitLogic {
     ) external view returns (uint256[] memory ids, uint64 nextEligibleAt) {
         ids = new uint256[](count);
         uint256 found = 0;
-        uint256 earliest = type(uint256).max;
+        uint256 fewestDrops = type(uint256).max;
+        uint256 youngReadyAt = type(uint256).max;
+        uint256 restedReadyAt = type(uint256).max;
+        uint256 minExitAge = l.params.minExitAge;
         uint256 total = l.validators.length;
-        for (uint256 id; id < total && found < count; ++id) {
+        for (uint256 id; id < total && (found < count || fewestDrops > 0); ++id) {
             if (l.validators[id].status != IStakingPool.ValidatorStatus.Staked) continue;
-            uint256 readyAt = _exitReadyAt(l, id, genesisTime, secondsPerSlot);
+            ExitClock memory clock = l.exitClocks[id];
+            uint256 readyAt = _exitReadyAt(clock, minExitAge, genesisTime, secondsPerSlot);
             // slither-disable-next-line timestamp (triaged in docs/static-analysis.md)
-            if (readyAt > block.timestamp) {
-                if (readyAt < earliest) earliest = readyAt;
+            bool isReady = readyAt <= block.timestamp;
+            // One that is only too young holds nobody back: anyone can stake a new one each time.
+            if (!isReady && readyAt == clock.stakedAt + minExitAge) {
+                youngReadyAt = Math.min(youngReadyAt, readyAt);
                 continue;
             }
-            ids[found] = id;
-            ++found;
+            if (clock.drops > fewestDrops) continue;
+            if (clock.drops < fewestDrops) {
+                (fewestDrops, found, restedReadyAt) = (clock.drops, 0, type(uint256).max);
+            }
+            if (!isReady) restedReadyAt = Math.min(restedReadyAt, readyAt);
+            else if (found < count) ids[found++] = id;
         }
+        uint256 earliest = Math.min(youngReadyAt, restedReadyAt);
         assembly ("memory-safe") {
             mstore(ids, found)
         }
@@ -94,13 +109,12 @@ library ExitLogic {
     }
 
     /// @dev The later of: stake time + `minExitAge`, and the end of the partial cooldown.
-    function _exitReadyAt(StakingPoolStorage.Layout storage l, uint256 id, uint64 genesisTime, uint64 secondsPerSlot)
+    function _exitReadyAt(ExitClock memory clock, uint256 minExitAge, uint64 genesisTime, uint64 secondsPerSlot)
         private
-        view
+        pure
         returns (uint256 readyAt)
     {
-        ExitClock memory clock = l.exitClocks[id];
-        readyAt = uint256(clock.stakedAt) + l.params.minExitAge;
+        readyAt = uint256(clock.stakedAt) + minExitAge;
         uint256 lastPartialSlot = clock.lastPartialSlot;
         if (lastPartialSlot == 0) return readyAt;
         uint256 cooledAt =
