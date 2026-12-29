@@ -15,7 +15,7 @@ import {ValidatorLogic} from "./ValidatorLogic.sol";
 ///      library on this pool's storage.
 abstract contract PoolValidators is PoolReports {
     /// @dev CMU a Confirmed validator still needs to reach 32 CMU.
-    uint64 private constant STAKE_TOP_UP_GWEI = PoolConstants.STAKE_PER_VALIDATOR_GWEI - PoolConstants.PREDEPOSIT_GWEI;
+    uint64 internal constant STAKE_TOP_UP_GWEI = PoolConstants.STAKE_PER_VALIDATOR_GWEI - PoolConstants.PREDEPOSIT_GWEI;
 
     /// @inheritdoc IStakingPool
     function addValidators(bytes[] calldata pubkeys, bytes[] calldata signatures) external nonReentrant {

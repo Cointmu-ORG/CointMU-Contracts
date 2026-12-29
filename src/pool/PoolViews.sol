@@ -55,7 +55,7 @@ abstract contract PoolViews is PoolGovernance {
         uint256[] storage ids = l.requestIdsOf[account];
         for (uint256 i; i < ids.length; ++i) {
             WithdrawalRequest storage r = l.requests[ids[i]];
-            if (r.status == WithdrawalStatus.Finalized) p.claimableAssets += r.assets;
+            if (r.status != WithdrawalStatus.Claimed) p.claimableAssets += r.assets;
         }
     }
 

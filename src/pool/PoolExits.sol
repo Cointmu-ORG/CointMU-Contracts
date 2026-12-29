@@ -6,6 +6,7 @@ import {IStakingPool} from "../interfaces/IStakingPool.sol";
 import {ExitLogic} from "./ExitLogic.sol";
 import {PoolConstants} from "./PoolConstants.sol";
 import {PoolValidators} from "./PoolValidators.sol";
+import {ValidatorLogic} from "./ValidatorLogic.sol";
 
 /// @title PoolExits
 /// @notice Validator exits through EIP-7002 (spec 7): operator or owner exits and partial
@@ -58,6 +59,15 @@ abstract contract PoolExits is PoolValidators {
         uint256 fee = _feeWithin(maxFeePerRequest, ids.length);
         ExitLogic.requestExits(_layout(), ids, fee, true, GENESIS_TIME, SECONDS_PER_SLOT);
         _refundExcess(fee * ids.length);
+    }
+
+    /// @inheritdoc IStakingPool
+    function depositAndStake(uint256[] calldata validatorIds) external payable nonReentrant returns (uint256 shares) {
+        uint256 required = validatorIds.length * STAKE_TOP_UP_GWEI * PoolConstants.WEI_PER_GWEI;
+        if (msg.value != required) revert WrongStakeValue(required, msg.value);
+        if (_queueShortfall() == 0) revert WithdrawalQueueCovered();
+        shares = _deposit();
+        ValidatorLogic.stake(_layout(), validatorIds, STAKE_TOP_UP_GWEI, DEPOSIT_CONTRACT);
     }
 
     /// @inheritdoc IStakingPool

@@ -56,7 +56,7 @@ contract PoolInvariantsTest is PoolFixture {
         uint256 next = pool.nextRequestId();
         for (uint256 id = 1; id < next; ++id) {
             IStakingPool.WithdrawalRequest memory r = pool.getWithdrawalRequest(id);
-            if (r.status == IStakingPool.WithdrawalStatus.Finalized) sum += r.assets;
+            if (r.status != IStakingPool.WithdrawalStatus.Claimed) sum += r.assets;
         }
         assertEq(pool.exposed_reservedAssets(), sum);
     }
