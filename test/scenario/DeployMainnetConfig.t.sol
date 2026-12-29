@@ -28,6 +28,7 @@ contract DeployMainnetConfigTest is ScenarioBase {
         cfg = _config();
         (cfg.expectedStakeGwei, cfg.defaults.maxRewardAprBps) = (2048e9, 110_000);
         cfg.defaults.commissionTimelock = 14 days;
+        cfg.defaults.maxReportGap = 1 days;
     }
 
     function _setCommittee(DeployConfig memory cfg, uint256 count, uint8 quorum) internal view {
@@ -201,12 +202,12 @@ contract DeployMainnetConfigTest is ScenarioBase {
         }
     }
 
-    function test_mainnet_maxReportGapIsSevenDays() public {
+    function test_mainnet_maxReportGapIsOneDay() public {
         DeployConfig memory cfg = _mainnetConfig();
-        uint64[2] memory refused = [uint64(7 days - 1), 7 days + 1];
+        uint64[2] memory refused = [uint64(1 days - 1), 1 days + 1];
         for (uint256 i; i < refused.length; ++i) {
             cfg.defaults.maxReportGap = refused[i];
-            _expectNotAllowed(cfg, "maxReportGap", refused[i], 7 days, 7 days);
+            _expectNotAllowed(cfg, "maxReportGap", refused[i], 1 days, 1 days);
         }
     }
 

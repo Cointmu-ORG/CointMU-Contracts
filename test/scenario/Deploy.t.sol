@@ -94,6 +94,7 @@ contract DeployTest is ScenarioBase {
         DeployConfig memory cfg = _deployer();
         cfg.timelockDelay = 7 days;
         cfg.defaults.commissionTimelock = 14 days;
+        cfg.defaults.maxReportGap = 1 days;
         _setStakeAndBound(cfg, 2048e9, 110_000);
         _installSafes();
         Deployment memory mainnet = this.deployExternal(cfg);

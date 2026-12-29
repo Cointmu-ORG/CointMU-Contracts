@@ -483,7 +483,7 @@ changes:
 
 | Bound | Formula | Value (D13, to revisit after the rehearsal) |
 |---|---|---|
-| Maximum rise | `base × MAX_REWARD_APR_BPS × min(Δt, MAX_REPORT_GAP) / (10 000 × 365 days)`. `base` is `pre` while no ticket is pending, else see below | 1500 bps a year (15 %); devnet 106 000 bps (1 060 %), see below. At most 200 000. `MAX_REPORT_GAP` 7 days, so a long silence cannot unlock a big jump |
+| Maximum rise | `base × MAX_REWARD_APR_BPS × min(Δt, MAX_REPORT_GAP) / (10 000 × 365 days)`. `base` is `pre` while no ticket is pending, else see below | 1500 bps a year (15 %); devnet 106 000 bps (1 060 %), see below. At most 200 000. `MAX_REPORT_GAP` 7 days, on chain 1912 1 day, so a long silence cannot unlock a big jump |
 | Maximum drop | `pre × MAX_LOSS_BPS / 10 000`, per report | 500 bps (5 %) |
 
 On a large network staking yields a few percent a year, so 15 % leaves room for fee and MEV spikes.
@@ -494,6 +494,17 @@ the real rate does not stop reports, but rewards pile up as unrecognised value a
 The price of the high bound is a weaker limit on a dishonest oracle: up to 1.45 % per frame, and 20 %
 after a 7-day gap, against 0.02 % and 0.29 % at 1500 bps. Lower it through the timelock as the total
 stake grows.
+
+**On chain 1912 `MAX_REPORT_GAP` is 1 day**, because its bound starts high (below). One day is two report frames, so one
+missed report costs almost nothing. After a longer gap the rewards above the bound wait in `unrecognisedAssets`
+for later reports. Reports, withdrawal requests, claims and exits work as before. Two effects are accepted:
+
+- **A holder who requests a withdrawal before those rewards are in the price loses their part of them for good.** The
+  ticket fixes `maxAssets` at the request; the rest goes to the holders who stay. In a simulation, leaving right after a gap of
+  7 days paid 0.3 % less than with a limit of 7 days at a bound of 4 071 bps, 1.3 % less at 15 768 bps and 8 % less at
+  111 052 bps.
+- **After a loss that waiting tickets share, `deposit` can stay closed longer** (4.2), because the price can take longer to
+  make up for the loss. Without a loss a long gap does not close deposits.
 
 **The bound is set per network, never inherited.** 1500 bps fits only a stake of about 5M CMU or more
 at 6 s slots. Chain 1912 starts small too, so its deployment must set `maxRewardAprBps` itself,
@@ -534,7 +545,7 @@ report never raises the price: if leavers gave up more than the loss during the 
 | `commissionTimelock` | At least 14 days (D2) | `ValueNotAllowed` |
 | `forcedExitDelay` | 3 days (D13) | `ValueNotAllowed` |
 | `maxLossBps` | 1 to 500 (D13) | `ValueNotAllowed` |
-| `maxReportGap` | 7 days (D13) | `ValueNotAllowed` |
+| `maxReportGap` | 1 day (D13) | `ValueNotAllowed` |
 | `vettedKeyLimit`, `bufferTargetBps`, `maxRewardAprBps` | What `createPool` accepts | `ValueNotAllowed` |
 | `lossConfirmSlots` | At least 2 frames, 14 400 slots (D13) | `ValueNotAllowed` |
 | `minExitAge` | (16 + 256) epochs at the chain's slot time (D13): activation, then the exit rule of section 7 | `ValueNotAllowed` |
@@ -1417,7 +1428,7 @@ table are the same party.
 | Anyone | Withdrawal-request spam: split a deposit into thousands of small requests ahead of honest ones | Honest tickets behind the spam wait longer for finalization; the oracle pays for more continuations | A report finalizes at most 30 requests (5.3), so its gas stays bounded and every report lands; a partial request is worth at least 0.1 CMU (6.1), so 1 000 requests need 100 CMU; the spammer pays a new ticket's storage per request, and its shares stay escrowed until it claims; FIFO keeps the order fair | Delay only: about one continuation (3 committee votes) per 30 spam requests; no CMU is mispriced |
 | Oracle quorum | Only ever send partial batches: leave some confirmed, invalid, exited or dropped ids out, frame after frame | Confirmed keys wait to be staked (the buffer earns nothing); exited validators still count as `ExitRequested` or `Staked`, so the forced-exit shortfall (7.1) counts their 32 CMU as still coming and forced exits trigger late or pick an exited key (the caller's fee is wasted); dropped exits are not retried | Balances are pool-wide (5.3 snapshot rules), so value stays exact whatever the lists hold; monitors compare each report's lists with the beacon chain; the guardian pauses reports and the owner replaces the oracle | Liveness only, like withholding reports; no CMU is mispriced |
 | Operator | Leave while pre-deposits it front-ran are still in the deposit queue | The leaver skips its part of that loss | The oracle finalizes nothing while such a loss is known (5.8 rule 7) | 1 CMU per key; trust in the oracle |
-| User or oracle quorum | Use one large ticket or a short large deposit to lift the price of other shares above the bound | Leavers overpaid | Tickets do not add to the bound; a rise counts as stake only up to what the stake could earn (4.2); the price limit holds between value reports (5.5) | What the stake can earn per report, spread over the free shares: more per share while most shares wait. Each CMU of an exit still counts in one report after it arrived, for the time since the last applied value report, up to `MAX_REPORT_GAP`. Held reports and pauses do not stop that time. **At a high `MAX_REWARD_APR_BPS` this is large:** if 290 of 292 validators leave and 100 CMU stay, one report can lift their price by 3.8 % after a day and 33 % after 7 days at 1500 bps, but by 271 % and 2 345 % at 106 000 bps, the size of bound a small network needs (5.5). Each report before the CMU arrives allows a rise on the full stake too |
+| User or oracle quorum | Use one large ticket or a short large deposit to lift the price of other shares above the bound | Leavers overpaid | Tickets do not add to the bound; a rise counts as stake only up to what the stake could earn (4.2); the price limit holds between value reports (5.5) | What the stake can earn per report, spread over the free shares: more per share while most shares wait. Each CMU of an exit still counts in one report after it arrived, for the time since the last applied value report, up to `MAX_REPORT_GAP`. Held reports and pauses do not stop that time. **At a high `MAX_REWARD_APR_BPS` this is large:** if 290 of 292 validators leave and 100 CMU stay, one report can lift their price by 3.8 % after a day and 33 % after 7 days at 1500 bps, but by 271 % and 2 345 % at 106 000 bps, the size of bound a small network needs (5.5). Chain 1912 counts at most 1 day. Each report before the CMU arrives allows a rise on the full stake too |
 | Operator with a large depositor | Deposit about the pool's size for one report while few shares are free | Commission is minted at a price that the deposit lowered, and rises when the depositor leaves early | Commission only on what the stake can earn (4.2); the rate is at most 20 % | Commission up to a few times the rate, only while almost all shares wait in the queue; negligible once 10 % are free |
 | Large depositor | Deposit for one report just after a large tip | The rise bound grows with the deposit, the commission cap does not, so part of the tip pays no commission | None: holders do not lose | The operator loses that commission |
 | Anyone | Queue a ticket before a real loss | `deposit` can stay closed after the short tickets are paid, until the ticket that was newest at that time is paid too | Two stored prices stand for the whole queue (4.2); new tickets do not extend it | About one pass of the queue; withdrawals stay open |
@@ -1523,7 +1534,7 @@ Decided by the maintainers on **2026-12-06**.
 | D10 | Execution-layer fee recipient | Operators set the pool address as fee recipient; the oracle flags blocks that pay elsewhere | Fees go to the pool only if the operator configures it; not enforceable on-chain |
 | D11 | ABI package name | `@cointmu/contracts-abi` on npm. The maintainers must create the npm organization `cointmu` first | Section 14 |
 | D12 | License and source verification | **Decided 2026-12-06: MIT**, applied now (`LICENSE`, SPDX `MIT`; the repo is public). Explorer verification at deployment, once the explorer supports it | Public source helps users trust the pool |
-| D13 | Report frame, bounds and exit timings | Keep the values below for now. **To revisit after the rehearsal** (section 18). Frame 225 epochs; `MAX_REWARD_APR_BPS` 1500 (devnet 106 000, 1.5 times measured rewards; chain 1912 must set its own from the expected stake, 5.5); `MAX_REPORT_GAP` 7 days (since 2026-12-28 the deployment on chain 1912 accepts no other value); `MAX_LOSS_BPS` 500; `LOSS_CONFIRM_SLOTS` 2 frames; `BUFFER_TARGET_BPS` 500; `forcedExitDelay` 3 days (devnet 1 h); `MIN_EXIT_AGE` activation + 256 epochs; `EXIT_REQUEST_TIMEOUT` 1 frame after the expected exit epoch; `seedAssets` 1 CMU; `virtualShares` 10**3 | Tighter bounds are safer against the oracle but hold more real events |
+| D13 | Report frame, bounds and exit timings | Keep the values below for now. **To revisit after the rehearsal** (section 18). Frame 225 epochs; `MAX_REWARD_APR_BPS` 1500 (devnet 106 000, 1.5 times measured rewards; chain 1912 must set its own from the expected stake, 5.5); `MAX_REPORT_GAP` 7 days on the devnet, 1 day on chain 1912, where the deployment accepts no other value (since 2026-12-29; 7 days before). Accepted effects of a longer gap there: who requests a withdrawal before the held-back rewards are in the price loses their part of them, and after a loss that tickets share, deposits can stay closed longer (5.5); `MAX_LOSS_BPS` 500; `LOSS_CONFIRM_SLOTS` 2 frames; `BUFFER_TARGET_BPS` 500; `forcedExitDelay` 3 days (devnet 1 h); `MIN_EXIT_AGE` activation + 256 epochs; `EXIT_REQUEST_TIMEOUT` 1 frame after the expected exit epoch; `seedAssets` 1 CMU; `virtualShares` 10**3 | Tighter bounds are safer against the oracle but hold more real events |
 | D14 | High-water mark for commission | Yes. Since 2026-12-28 on the price of the free shares; commission at most on what the stake can earn, and once on value that early leavers give back (4.2) | Operator does not earn commission on recovering its own losses |
 | D15 | Proofs against beacon roots (EIP-4788) | v1: oracle plus bounds. v1.1: credential and slashed/exit proofs. Optimistic balance challenges are decided after v1 | Section 5.7: less trust, against gas, fork maintenance and prover infrastructure |
 | D16 | Fee reimbursement for forced exits | None: the caller pays from `msg.value` | A reimbursement would open a drain path on the pool |

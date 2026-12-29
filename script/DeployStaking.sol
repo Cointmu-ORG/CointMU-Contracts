@@ -78,7 +78,8 @@ library DeployStaking {
     uint256 internal constant MAINNET_FORCED_EXIT_DELAY = 3 days;
     uint256 internal constant MAINNET_SEED_ASSETS = 1 ether;
     uint256 internal constant MAINNET_MAX_LOSS_BPS = 500;
-    uint256 internal constant MAINNET_REPORT_GAP = 7 days;
+    /// Two report frames, so one missed report costs almost nothing. The bound on chain 1912 starts high (spec 5.5).
+    uint256 internal constant MAINNET_REPORT_GAP = 1 days;
     uint256 internal constant MAINNET_MIN_LOSS_CONFIRM_SLOTS = 2 * PoolConstants.FRAME_SLOTS;
 
     /// Plan A5: allowance for the activation of a validator after `stake()`.
